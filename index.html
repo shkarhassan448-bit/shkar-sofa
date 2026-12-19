@@ -64,7 +64,7 @@
     }
     .icon-btn.active { background: var(--gold); color: #111; }
     .tabs {
-      display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;
       background: var(--surface); padding: 6px; border-radius: 14px;
       border: 1px solid rgba(255,255,255,0.06); margin-bottom: 14px;
     }
@@ -101,6 +101,11 @@
       position: relative;
     }
     .card img { width: 100%; height: 140px; object-fit: cover; background: #27272a; }
+    .media-gallery { display: grid; gap: 8px; padding: 8px 8px 0; }
+    .media-gallery img { border-radius: 8px; }
+    .media-gallery video { width: 100%; aspect-ratio: 16 / 9; background: #27272a; }
+    .video-frame { position: relative; aspect-ratio: 16 / 9; overflow: hidden; background: #27272a; }
+    .video-frame iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
     .card-body { padding: 10px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
     .card-title { font-size: 14px; font-weight: 700; color: var(--text); }
     .card-meta { font-size: 11px; color: var(--muted); }
@@ -186,6 +191,9 @@
       </button>
       <button class="tab-btn" data-cat="lshape">
         <i class="fa-solid fa-couch"></i> بەشی ئێڵ (گۆشەیی)
+      </button>
+      <button class="tab-btn" data-cat="beds">
+        <i class="fa-solid fa-bed"></i> بەشی جێگە (تخت)
       </button>
     </div>
 
@@ -322,6 +330,45 @@
       { id: '4', name: 'ئێڵی خۆلەمێشی ئارام', cat: 'lshape', size: '٢٢٠×٢٨٠ سم', img: 'https://images.unsplash.com/photo-1505693416388-ac5ce068fe85?auto=format&fit=crop&w=600&q=80' }
     ];
 
+    const bedsCatalog = [
+      {
+        id: 'bed-chester-gold',
+        category: 'beds',
+        title: 'سیسەمی چێستەرفیڵدی زێڕین',
+        priceNote: 'بۆ نرخ پەیوەندی بکە',
+        whatsapp: '9647500219191',
+        images: ['assets/beds/chester-1.jpg'],
+        videos: [
+          {
+            type: 'embed',
+            url: 'https://www.youtube.com/embed/VIDEO_ID',
+            poster: 'assets/beds/chester-poster.jpg'
+          }
+        ]
+      }
+    ];
+
+    function renderMediaGallery(item) {
+      const imgs = (item.images || [])
+        .map(src => `<img src="${src}" alt="${item.title}" loading="lazy" />`)
+        .join('');
+
+      const vids = (item.videos || [])
+        .map(v => {
+          if (v.type === 'mp4') {
+            return `<video controls preload="metadata" poster="${v.poster || ''}" playsinline>
+              <source src="${v.url}" type="video/mp4" />
+            </video>`;
+          }
+          return `<div class="video-frame">
+            <iframe src="${v.url}" title="${item.title}" loading="lazy" allowfullscreen></iframe>
+          </div>`;
+        })
+        .join('');
+
+      return `<div class="media-gallery">${imgs}${vids}</div>`;
+    }
+
     function getModels() {
       try {
         const raw = localStorage.getItem(STORAGE_MODELS);
@@ -341,6 +388,7 @@
     function updateAdminUI() {
       const bar = document.getElementById('adminBar');
       const btn = document.getElementById('adminToggleBtn');
+      document.getElementById('addModelBtn').hidden = currentCat === 'beds';
       if (isAdmin) {
         bar.classList.add('show');
         btn.classList.add('active');
@@ -355,6 +403,31 @@
 
     function renderModels() {
       const grid = document.getElementById('modelsGrid');
+      if (currentCat === 'beds') {
+        const beds = bedsCatalog.filter(item => item.category === currentCat);
+        if (!beds.length) {
+          grid.innerHTML = '<div class="empty">هیچ مۆدێلێک لەم بەشەدا نییە.</div>';
+          return;
+        }
+        grid.innerHTML = beds.map(item => {
+          const message = encodeURIComponent(`سڵاو، دەمەوێت زانیاری لەبارەی ${item.title} و نرخەکەی وەربگرم.`);
+          return `
+            <div class="card">
+              ${renderMediaGallery(item)}
+              <div class="card-body">
+                <div class="card-title">${item.title}</div>
+                <div class="card-meta">${item.priceNote}</div>
+                <div class="card-actions">
+                  <a class="btn btn-wa" target="_blank" rel="noopener" href="https://wa.me/${item.whatsapp}?text=${message}">
+                    <i class="fa-brands fa-whatsapp"></i> پەیوەندی بۆ نرخ
+                  </a>
+                </div>
+              </div>
+            </div>
+          `;
+        }).join('');
+        return;
+      }
       const list = getModels().filter(m => m.cat === currentCat);
       if (!list.length) {
         grid.innerHTML = '<div class="empty">هیچ مۆدێلێک لەم بەشەدا نییە.</div>';
@@ -395,7 +468,7 @@
         document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
         btn.classList.add('active');
         currentCat = btn.dataset.cat;
-        renderModels();
+        updateAdminUI();
       });
     });
 
