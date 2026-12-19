@@ -106,6 +106,8 @@
     .media-gallery video { width: 100%; aspect-ratio: 16 / 9; background: #27272a; }
     .video-frame { position: relative; aspect-ratio: 16 / 9; overflow: hidden; background: #27272a; }
     .video-frame iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+    .video-frame video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+    .media-preview:empty { display: none; }
     .card-body { padding: 10px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
     .card-title { font-size: 14px; font-weight: 700; color: var(--text); }
     .card-meta { font-size: 11px; color: var(--muted); }
@@ -264,6 +266,7 @@
           <select id="modelCat">
             <option value="taqlm">بەشی تاقم (سێت)</option>
             <option value="lshape">بەشی ئێڵ (گۆشەیی)</option>
+            <option value="beds">بەشی جێگە (تخت)</option>
           </select>
         </div>
         <div class="field">
@@ -271,8 +274,17 @@
           <input type="text" id="modelSize" placeholder="بۆ نموونە: ٣×٣×٢×٢ یان ٢٥٠×٣٠٠ سم" />
         </div>
         <div class="field">
-          <label>وێنەی قەنەفە</label>
-          <input type="file" id="modelImg" accept="image/*" required />
+          <label>وێنە یان ڤیدیۆ</label>
+          <input type="file" id="modelImg" accept="image/*,video/mp4,video/webm,video/quicktime" multiple />
+        </div>
+        <div class="field">
+          <label>بەستەری ڤیدیۆ (YouTube یان MP4، ئارەزوومەندانە)</label>
+          <input type="url" id="modelVideoUrl" placeholder="https://www.youtube.com/embed/... یان https://.../video.mp4" />
+        </div>
+        <div id="addModelMsg" class="msg"></div>
+        <div class="field">
+          <label>پێشبینینی میدیا</label>
+          <div id="modelMediaPreview" class="media-preview" aria-live="polite"></div>
         </div>
         <button type="submit" class="btn btn-gold" style="width:100%;">پاشەکەوتکردن</button>
       </form>
@@ -349,24 +361,79 @@
     ];
 
     function renderMediaGallery(item) {
-      const imgs = (item.images || [])
-        .map(src => `<img src="${src}" alt="${item.title}" loading="lazy" />`)
+      const title = escapeHtml(item.title || item.name || '');
+      const images = item.images || (item.img ? [item.img] : []);
+      const imgs = images
+        .map(src => `<img src="${escapeHtml(src)}" alt="${title}" loading="lazy" />`)
         .join('');
 
       const vids = (item.videos || [])
         .map(v => {
-          if (v.type === 'mp4') {
-            return `<video controls preload="metadata" poster="${v.poster || ''}" playsinline>
-              <source src="${v.url}" type="video/mp4" />
-            </video>`;
+          if (v.type !== 'embed') {
+            return `<div class="video-frame"><video controls preload="metadata" poster="${escapeHtml(v.poster || '')}" playsinline>
+              <source src="${escapeHtml(v.url)}"${v.mimeType || v.type === 'mp4' ? ` type="${escapeHtml(v.mimeType || 'video/mp4')}"` : ''} />
+            </video></div>`;
           }
           return `<div class="video-frame">
-            <iframe src="${v.url}" title="${item.title}" loading="lazy" allowfullscreen></iframe>
+            <iframe src="${escapeHtml(v.url)}" title="${title}" loading="lazy" allowfullscreen></iframe>
           </div>`;
         })
         .join('');
 
       return `<div class="media-gallery">${imgs}${vids}</div>`;
+    }
+
+    function escapeHtml(value) {
+      return String(value).replace(/[&<>"']/g, char => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      })[char]);
+    }
+
+    function parseVideoUrl(value) {
+      if (!value) return null;
+      const url = new URL(value);
+      if (url.protocol !== 'https:') throw new Error('تەنها بەستەری HTTPS پشتیوانی دەکرێت.');
+
+      const host = url.hostname.toLowerCase();
+      if (host === 'youtu.be') {
+        const videoId = url.pathname.slice(1);
+        if (!videoId) throw new Error('بەستەری YouTube دروست نییە.');
+        return { type: 'embed', url: `https://www.youtube.com/embed/${encodeURIComponent(videoId)}` };
+      }
+      if (host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'youtube-nocookie.com' || host.endsWith('.youtube-nocookie.com')) {
+        const videoId = url.pathname.startsWith('/embed/')
+          ? url.pathname.slice('/embed/'.length).split('/')[0]
+          : url.searchParams.get('v');
+        if (!videoId) throw new Error('بەستەری YouTube دروست نییە.');
+        return { type: 'embed', url: `https://www.youtube.com/embed/${encodeURIComponent(videoId)}` };
+      }
+      if (url.pathname.toLowerCase().endsWith('.mp4')) {
+        return { type: 'mp4', mimeType: 'video/mp4', url: url.href };
+      }
+      throw new Error('بەستەرەکە دەبێت YouTube یان فایلێکی MP4 بێت.');
+    }
+
+    function mediaFileType(file) {
+      if (file.type.startsWith('image/')) return { kind: 'image' };
+      const extension = file.name.split('.').pop().toLowerCase();
+      const mimeType = file.type || ({
+        mp4: 'video/mp4',
+        webm: 'video/webm',
+        mov: 'video/quicktime'
+      })[extension];
+      if (['video/mp4', 'video/webm', 'video/quicktime'].includes(mimeType)) {
+        return { kind: 'video', mimeType };
+      }
+      throw new Error(`جۆری ئەم فایلە پشتیوانی ناکرێت: ${file.name}`);
+    }
+
+    function readFileAsDataUrl(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error || new Error('خوێندنەوەی فایل سەرکەوتوو نەبوو.'));
+        reader.readAsDataURL(file);
+      });
     }
 
     function getModels() {
@@ -388,7 +455,7 @@
     function updateAdminUI() {
       const bar = document.getElementById('adminBar');
       const btn = document.getElementById('adminToggleBtn');
-      document.getElementById('addModelBtn').hidden = currentCat === 'beds';
+      document.getElementById('addModelBtn').hidden = false;
       if (isAdmin) {
         bar.classList.add('show');
         btn.classList.add('active');
@@ -404,7 +471,10 @@
     function renderModels() {
       const grid = document.getElementById('modelsGrid');
       if (currentCat === 'beds') {
-        const beds = bedsCatalog.filter(item => item.category === currentCat);
+        const savedBeds = getModels()
+          .filter(item => item.cat === currentCat)
+          .map(item => ({ ...item, title: item.name, priceNote: item.size || 'قیاسی تایبەت', whatsapp: WA_NUMBER, isCustom: true }));
+        const beds = [...bedsCatalog.filter(item => item.category === currentCat), ...savedBeds];
         if (!beds.length) {
           grid.innerHTML = '<div class="empty">هیچ مۆدێلێک لەم بەشەدا نییە.</div>';
           return;
@@ -413,10 +483,11 @@
           const message = encodeURIComponent(`سڵاو، دەمەوێت زانیاری لەبارەی ${item.title} و نرخەکەی وەربگرم.`);
           return `
             <div class="card">
+              ${isAdmin && item.isCustom ? `<button class="del-btn" onclick="deleteModel('${escapeHtml(item.id)}')" title="سڕینەوە"><i class="fa-solid fa-trash"></i></button>` : ''}
               ${renderMediaGallery(item)}
               <div class="card-body">
-                <div class="card-title">${item.title}</div>
-                <div class="card-meta">${item.priceNote}</div>
+                <div class="card-title">${escapeHtml(item.title)}</div>
+                <div class="card-meta">${escapeHtml(item.priceNote)}</div>
                 <div class="card-actions">
                   <a class="btn btn-wa" target="_blank" rel="noopener" href="https://wa.me/${item.whatsapp}?text=${message}">
                     <i class="fa-brands fa-whatsapp"></i> پەیوەندی بۆ نرخ
@@ -436,18 +507,21 @@
       grid.innerHTML = list.map(m => `
         <div class="card">
           ${isAdmin ? `<button class="del-btn" onclick="deleteModel('${m.id}')" title="سڕینەوە"><i class="fa-solid fa-trash"></i></button>` : ''}
-          <img src="${m.img}" alt="${m.name}" loading="lazy" />
+          ${renderMediaGallery(m)}
           <div class="card-body">
-            <div class="card-title">${m.name}</div>
-            <div class="card-meta">${m.size || 'قیاسی تایبەت'}</div>
+            <div class="card-title">${escapeHtml(m.name)}</div>
+            <div class="card-meta">${escapeHtml(m.size || 'قیاسی تایبەت')}</div>
             <div class="card-actions">
-              <button class="btn btn-gold" onclick="openOrder('${m.name.replace(/'/g, "\'")}', '${(m.size || '').replace(/'/g, "\'")}')">
+              <button class="btn btn-gold" data-order-name="${escapeHtml(m.name)}" data-order-size="${escapeHtml(m.size || '')}">
                 <i class="fa-brands fa-whatsapp"></i> داواکردن
               </button>
             </div>
           </div>
         </div>
       `).join('');
+      grid.querySelectorAll('[data-order-name]').forEach(button => {
+        button.addEventListener('click', () => window.openOrder(button.dataset.orderName, button.dataset.orderSize));
+      });
     }
 
     window.deleteModel = function(id) {
@@ -547,25 +621,75 @@
       }
     });
 
-    document.getElementById('addForm').addEventListener('submit', (e) => {
+    const modelFilesInput = document.getElementById('modelImg');
+    const modelVideoUrlInput = document.getElementById('modelVideoUrl');
+    const mediaPreview = document.getElementById('modelMediaPreview');
+    let previewUrls = [];
+
+    function updateMediaPreview() {
+      previewUrls.forEach(url => URL.revokeObjectURL(url));
+      previewUrls = [];
+      const images = [];
+      const videos = [];
+      try {
+        for (const file of modelFilesInput.files) {
+          const type = mediaFileType(file);
+          const url = URL.createObjectURL(file);
+          previewUrls.push(url);
+          if (type.kind === 'image') images.push(url);
+          else videos.push({ type: 'video', mimeType: type.mimeType, url });
+        }
+        const linkedVideo = parseVideoUrl(modelVideoUrlInput.value.trim());
+        if (linkedVideo) videos.push(linkedVideo);
+        mediaPreview.innerHTML = renderMediaGallery({ title: '', images, videos });
+        mediaPreview.parentElement.hidden = !images.length && !videos.length;
+        document.getElementById('addModelMsg').className = 'msg';
+      } catch (error) {
+        mediaPreview.innerHTML = '';
+        mediaPreview.parentElement.hidden = true;
+        const msg = document.getElementById('addModelMsg');
+        msg.className = 'msg err';
+        msg.textContent = error.message;
+      }
+    }
+
+    modelFilesInput.addEventListener('change', updateMediaPreview);
+    modelVideoUrlInput.addEventListener('input', updateMediaPreview);
+
+    document.getElementById('addForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       const name = document.getElementById('modelName').value.trim();
       const cat = document.getElementById('modelCat').value;
       const size = document.getElementById('modelSize').value.trim();
-      const file = document.getElementById('modelImg').files[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = () => {
+      const files = Array.from(modelFilesInput.files);
+      const msg = document.getElementById('addModelMsg');
+      try {
+        const images = [];
+        const videos = [];
+        for (const file of files) {
+          const type = mediaFileType(file);
+          const url = await readFileAsDataUrl(file);
+          if (type.kind === 'image') images.push(url);
+          else videos.push({ type: 'video', mimeType: type.mimeType, url });
+        }
+        const linkedVideo = parseVideoUrl(modelVideoUrlInput.value.trim());
+        if (linkedVideo) videos.push(linkedVideo);
+        if (!images.length && !videos.length) {
+          throw new Error('لانیکەم یەک وێنە یان ڤیدیۆ زیاد بکە.');
+        }
         const list = getModels();
-        list.unshift({ id: String(Date.now()), name, cat, size, img: reader.result });
+        list.unshift({ id: String(Date.now()), name, cat, size, images, videos });
         saveModels(list);
         currentCat = cat;
         document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.cat === cat));
         document.getElementById('addForm').reset();
+        updateMediaPreview();
         closeModal('addModal');
         renderModels();
-      };
-      reader.readAsDataURL(file);
+      } catch (error) {
+        msg.className = 'msg err';
+        msg.textContent = error.message || 'پاشەکەوتکردنی مۆدێل سەرکەوتوو نەبوو.';
+      }
     });
 
     document.getElementById('orderForm').addEventListener('submit', (e) => {
