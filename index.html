@@ -126,6 +126,16 @@
     .footer-card h3 { color: var(--gold); font-size: 14px; margin-bottom: 6px; }
     .footer-card p { font-size: 13px; color: var(--muted); margin-bottom: 12px; }
     .footer-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .map-link {
+      width: 100%; min-height: 48px; margin-top: 10px;
+      background: linear-gradient(145deg, #1b1b1e, #121214);
+      border: 1px solid var(--border); border-radius: 12px;
+      color: var(--gold-light); text-decoration: none;
+      transition: background 0.2s, border-color 0.2s, color 0.2s;
+    }
+    .map-link:hover, .map-link:focus-visible {
+      background: var(--surface-2); border-color: var(--gold); color: var(--gold);
+    }
     .modal-backdrop {
       position: fixed; inset: 0; background: rgba(0,0,0,0.75);
       display: none; align-items: center; justify-content: center;
@@ -218,6 +228,9 @@
         </a>
       </div>
     </div>
+    <a class="btn map-link" target="_blank" rel="noopener noreferrer" href="https://maps.app.goo.gl/SNLYs5Q7fvNhD5KJ7?g_st=ac">
+      <i class="fa-solid fa-map-location-dot"></i> لۆکەیشنی کارگە لەسەر ماپ
+    </a>
   </div>
 
   <!-- Auth Modal -->
