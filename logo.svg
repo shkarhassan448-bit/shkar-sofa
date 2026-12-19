@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <circle cx="256" cy="218" r="184" fill="none" stroke="#D4AF37" stroke-width="8"/>
+  <g stroke="#D4AF37" stroke-width="12" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M142 223v-52a32 32 0 0 1 32-32h164a32 32 0 0 1 32 32v52" fill="#111111"/>
+    <path d="M126 220a30 30 0 0 0-30 30v70h320v-70a30 30 0 0 0-30-30h-24v66H150v-66z" fill="#111111"/>
+    <path d="M122 320v35m268-35v35" fill="none"/>
+    <path d="M160 184h192m-96-44v126m-97 0h194" fill="none" stroke-width="8"/>
+    <path d="M112 275h40m208 0h40" fill="none" stroke-width="8"/>
+  </g>
+  <path d="M158 388h70m56 0h70" stroke="#D4AF37" stroke-width="5" stroke-linecap="round"/>
+  <text x="256" y="458" fill="#D4AF37" font-family="Arial, Helvetica, sans-serif" font-size="38" font-weight="700" letter-spacing="5" text-anchor="middle">SHKAR SOFA</text>
+</svg>

@@ -1,8 +1,10 @@
-const CACHE_NAME = 'shkar-sofa-v6';
+const CACHE_NAME = 'shkar-sofa-v7';
 const ASSETS = [
   './',
   './index.html',
-  './manifest.json'
+  './manifest.json',
+  './icon-192.png',
+  './icon-512.png'
 ];
 
 self.addEventListener('install', (event) => {
