@@ -318,11 +318,12 @@
         </div>
         <div class="field">
           <label>جۆری قوماش</label>
-          <select id="orderFabric">
-            <option>مەخمەڵی تورکی</option>
-            <option>قوماشی کەتان</option>
-            <option>چەرمی دەستکرد</option>
-            <option>قوماشی دژەلکە</option>
+          <select id="fabricSelect" name="fabric">
+            <option value="قوماشی کەتان" selected>قوماشی کەتان</option>
+            <option value="قوماشی قەیفە">قوماشی قەیفە</option>
+            <option value="قوماشی شاموا">قوماشی شاموا</option>
+            <option value="جڵدی نەرم">جڵدی نەرم</option>
+            <option value="جڵدی ڕەق">جڵدی ڕەق</option>
           </select>
         </div>
         <div class="field">
@@ -708,7 +709,7 @@
     document.getElementById('orderForm').addEventListener('submit', (e) => {
       e.preventDefault();
       const model = document.getElementById('orderModel').value;
-      const fabric = document.getElementById('orderFabric').value;
+      const fabric = document.getElementById('fabricSelect').value;
       const color = document.getElementById('orderColor').value.trim();
       const size = document.getElementById('orderSize').value.trim();
       const text = `سڵاو، داواکاری قەنەفە لە کارگەی قەنەفەی شکار:%0Aمۆدێل: ${encodeURIComponent(model)}%0Aقوماش: ${encodeURIComponent(fabric)}%0Aڕەنگ: ${encodeURIComponent(color)}%0Aقیاس: ${encodeURIComponent(size || 'دیاریکراو نییە')}`;
