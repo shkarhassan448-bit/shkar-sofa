@@ -155,7 +155,21 @@
       border-radius: 14px; overflow: hidden; display: flex; flex-direction: column;
       position: relative;
     }
-    .card img { width: 100%; height: 140px; object-fit: cover; background: #27272a; }
+    .card-cover {
+      position: relative; display: block; width: 100%; aspect-ratio: 4 / 3;
+      padding: 0; overflow: hidden; border: 0; background: #27272a; cursor: pointer;
+    }
+    .card-cover img { display: block; width: 100%; height: 100%; object-fit: cover; }
+    .card-cover:focus-visible, .gallery-trigger:focus-visible {
+      outline: 2px solid var(--gold-light); outline-offset: -3px;
+    }
+    .media-count-badge {
+      position: absolute; right: 8px; bottom: 8px; display: inline-flex;
+      align-items: center; gap: 6px; padding: 5px 8px; border-radius: 999px;
+      background: rgba(15,15,16,0.82); color: #fff; font-size: 11px;
+      font-weight: 700; direction: rtl; backdrop-filter: blur(4px);
+    }
+    .media-count-badge .video-present { color: var(--gold-light); }
     .media-gallery { display: grid; gap: 8px; padding: 8px 8px 0; }
     .media-gallery img { border-radius: 8px; }
     .media-gallery video { width: 100%; aspect-ratio: 16 / 9; background: #27272a; }
@@ -166,8 +180,9 @@
     .card-body { padding: 10px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
     .card-title { font-size: 14px; font-weight: 700; color: var(--text); }
     .card-meta { font-size: 11px; color: var(--muted); }
-    .card-actions { margin-top: auto; display: flex; gap: 6px; padding-top: 4px; }
-    .card-actions .btn { flex: 1; padding: 8px 6px; font-size: 12px; }
+    .card-actions { margin-top: auto; display: flex; flex-direction: column; gap: 6px; padding-top: 4px; }
+    .card-actions .btn { width: 100%; padding: 8px 6px; font-size: 12px; }
+    .gallery-trigger { background: var(--surface-2); color: var(--gold-light); border: 1px solid var(--border); }
     .del-btn {
       width: 30px; height: 30px; border-radius: 50%;
       border: none; background: rgba(239,68,68,0.92); color: #fff;
@@ -230,6 +245,21 @@
       margin-bottom: 14px;
     }
     .modal-header h2 { font-size: 16px; color: var(--gold); }
+    .media-lightbox { max-width: 620px; padding: 14px; overflow: hidden; }
+    .media-lightbox .modal-header { margin-bottom: 10px; }
+    .lightbox-count { margin-inline-start: auto; margin-inline-end: 10px; color: var(--muted); font-size: 12px; }
+    .lightbox-stage {
+      position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 4 / 3;
+      overflow: hidden; border-radius: 12px; background: #09090b; touch-action: pan-y;
+    }
+    .lightbox-stage img, .lightbox-stage video, .lightbox-stage iframe {
+      position: absolute; inset: 0; display: block; width: 100%; height: 100%;
+      border: 0; object-fit: contain;
+    }
+    .lightbox-empty { color: var(--muted); font-size: 13px; padding: 16px; text-align: center; }
+    .lightbox-navigation { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 10px; }
+    .lightbox-navigation[hidden] { display: none; }
+    .lightbox-navigation .btn { min-width: 90px; }
     .field { margin-bottom: 12px; }
     .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
     .field input, .field select, .field textarea {
@@ -366,6 +396,22 @@
       <p class="owner-profile-title">خاوەنی کارگە</p>
       <p class="owner-profile-location">کارگەی قەنەفەی شکار<br />قەڵادزێ، گربداخ - بەرامبەر ئامادەیی قەڵادزێ</p>
       <button id="ownerAdminAuthBtn" class="btn btn-gold owner-admin-btn" type="button">دۆخی بەڕێوەبەر</button>
+    </section>
+  </div>
+
+  <!-- Product Media Lightbox -->
+  <div id="mediaLightbox" class="modal-backdrop" role="presentation">
+    <section class="modal media-lightbox" role="dialog" aria-modal="true" aria-labelledby="lightboxTitle">
+      <div class="modal-header">
+        <h2 id="lightboxTitle"></h2>
+        <span id="lightboxCount" class="lightbox-count" aria-live="polite"></span>
+        <button id="lightboxClose" class="icon-btn" type="button" aria-label="داخستن"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div id="lightboxStage" class="lightbox-stage"></div>
+      <div id="lightboxNavigation" class="lightbox-navigation">
+        <button id="lightboxPrevious" class="btn btn-ghost" type="button"><i class="fa-solid fa-chevron-right"></i> پێشوو</button>
+        <button id="lightboxNext" class="btn btn-ghost" type="button">دواتر <i class="fa-solid fa-chevron-left"></i></button>
+      </div>
     </section>
   </div>
 
@@ -530,6 +576,9 @@
     let retainedImages = [];
     let retainedVideos = [];
     let pendingAdminAvatar;
+    let activeGalleryItems = [];
+    let activeGalleryIndex = 0;
+    let galleryReturnFocus = null;
 
     const defaultModels = [
       { id: '1', name: 'تاقمی چێستەرفیڵدی شاهانە', cat: 'taqlm', size: '٣+٣+١+١', img: 'https://images.unsplash.com/photo-1555041469-a586c61ea9bc?auto=format&fit=crop&w=600&q=80' },
@@ -579,6 +628,82 @@
       return String(value).replace(/[&<>"']/g, char => ({
         '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
       })[char]);
+    }
+
+    function getItemMedia(item) {
+      const images = (Array.isArray(item.images) ? item.images : item.img ? [item.img] : [])
+        .filter(src => typeof src === 'string' && src);
+      const videos = (Array.isArray(item.videos) ? item.videos : [])
+        .filter(video => video && typeof video.url === 'string' && video.url);
+      return { images, videos };
+    }
+
+    function renderCardCover(item, index) {
+      const media = getItemMedia(item);
+      const title = item.title || item.name || '';
+      const count = media.images.length + media.videos.length;
+      const cover = media.images[0] || './beds-fallback.svg';
+      return `<button class="card-cover" type="button" data-open-gallery="${index}"
+          aria-label="بینینی وێنە و ڤیدیۆی ${escapeHtml(title)}" aria-haspopup="dialog">
+        <img src="${escapeHtml(cover)}" alt="${escapeHtml(title)}" loading="lazy" />
+        <span class="media-count-badge" aria-label="${count} میدیا${media.videos.length ? '، ڤیدیۆی تێدایە' : ''}">
+          <i class="fa-solid fa-images" aria-hidden="true"></i> ${count}
+          ${media.videos.length ? '<i class="fa-solid fa-video video-present" aria-hidden="true"></i>' : ''}
+        </span>
+      </button>`;
+    }
+
+    function bindGalleryButtons(grid, items) {
+      grid.querySelectorAll('[data-open-gallery]').forEach(button => {
+        button.addEventListener('click', () => openMediaLightbox(items[Number(button.dataset.openGallery)]));
+      });
+    }
+
+    function renderLightboxItem(item) {
+      const title = escapeHtml(item.title || item.name || '');
+      if (item.kind === 'image') {
+        return `<img src="${escapeHtml(item.url)}" alt="${title}" />`;
+      }
+      if (item.video.type === 'embed') {
+        return `<iframe src="${escapeHtml(item.video.url)}" title="${title}" allowfullscreen></iframe>`;
+      }
+      const mimeType = item.video.mimeType || (item.video.type === 'mp4' ? 'video/mp4' : '');
+      return `<video controls preload="metadata" playsinline poster="${escapeHtml(item.video.poster || '')}">
+        <source src="${escapeHtml(item.video.url)}"${mimeType ? ` type="${escapeHtml(mimeType)}"` : ''} />
+      </video>`;
+    }
+
+    function updateLightboxItem() {
+      const stage = document.getElementById('lightboxStage');
+      const count = activeGalleryItems.length;
+      document.getElementById('lightboxCount').textContent = count
+        ? `${activeGalleryIndex + 1} / ${count}`
+        : '0 / 0';
+      document.getElementById('lightboxNavigation').hidden = count < 2;
+      stage.innerHTML = count
+        ? renderLightboxItem(activeGalleryItems[activeGalleryIndex])
+        : '<p class="lightbox-empty">هیچ میدیایەک تۆمار نەکراوە.</p>';
+    }
+
+    function openMediaLightbox(item) {
+      if (!item) return;
+      const media = getItemMedia(item);
+      activeGalleryItems = [
+        ...media.images.map(url => ({ kind: 'image', url, title: item.title || item.name || '' })),
+        ...media.videos.map(video => ({ kind: 'video', video, title: item.title || item.name || '' }))
+      ];
+      activeGalleryIndex = 0;
+      galleryReturnFocus = document.activeElement;
+      document.getElementById('lightboxTitle').textContent = item.title || item.name || '';
+      updateLightboxItem();
+      openModal('mediaLightbox');
+      document.getElementById('lightboxClose').focus();
+    }
+
+    function changeGallerySlide(direction) {
+      if (activeGalleryItems.length < 2) return;
+      activeGalleryIndex = (activeGalleryIndex + direction + activeGalleryItems.length) % activeGalleryItems.length;
+      updateLightboxItem();
     }
 
     function parseVideoUrl(value) {
@@ -689,7 +814,15 @@
     }
 
     function openModal(id) { document.getElementById(id).classList.add('show'); }
-    function closeModal(id) { document.getElementById(id).classList.remove('show'); }
+    function closeModal(id) {
+      document.getElementById(id).classList.remove('show');
+      if (id === 'mediaLightbox') {
+        document.getElementById('lightboxStage').replaceChildren();
+        activeGalleryItems = [];
+        if (galleryReturnFocus && galleryReturnFocus.isConnected) galleryReturnFocus.focus();
+        galleryReturnFocus = null;
+      }
+    }
 
     function renderAdminControls(item, canDelete = true) {
       if (!isAdmin) return '';
@@ -736,15 +869,18 @@
           grid.innerHTML = '<div class="empty">هیچ مۆدێلێک لەم بەشەدا نییە.</div>';
           return;
         }
-        grid.innerHTML = beds.map(item => {
+        grid.innerHTML = beds.map((item, index) => {
           return `
             <div class="card">
               ${renderAdminControls(item, item.isCustom)}
-              ${renderMediaGallery(item)}
+              ${renderCardCover(item, index)}
               <div class="card-body">
                 <div class="card-title">${escapeHtml(item.title)}</div>
                 <div class="card-meta">${escapeHtml(item.priceNote)}</div>
                 <div class="card-actions">
+                  <button class="btn gallery-trigger" type="button" data-open-gallery="${index}">
+                    <i class="fa-solid fa-images"></i> بینینی وێنە و ڤیدیۆ
+                  </button>
                   <button class="btn btn-gold" data-order-name="${escapeHtml(item.title)}" data-order-size="" data-order-category="beds">
                     <i class="fa-brands fa-whatsapp"></i> داواکردن / نرخ
                   </button>
@@ -754,6 +890,7 @@
           `;
         }).join('');
         bindAdminButtons(grid);
+        bindGalleryButtons(grid, beds);
         bindImageFallbacks(grid);
         grid.querySelectorAll('[data-order-name]').forEach(button => {
           button.addEventListener('click', () => window.openOrder(
@@ -769,14 +906,17 @@
         grid.innerHTML = '<div class="empty">هیچ مۆدێلێک لەم بەشەدا نییە.</div>';
         return;
       }
-      grid.innerHTML = list.map(m => `
+      grid.innerHTML = list.map((m, index) => `
         <div class="card">
           ${renderAdminControls(m)}
-          ${renderMediaGallery(m)}
+          ${renderCardCover(m, index)}
           <div class="card-body">
             <div class="card-title">${escapeHtml(m.name)}</div>
             <div class="card-meta">${escapeHtml(m.size || 'قیاسی تایبەت')}</div>
             <div class="card-actions">
+              <button class="btn gallery-trigger" type="button" data-open-gallery="${index}">
+                <i class="fa-solid fa-images"></i> بینینی وێنە و ڤیدیۆ
+              </button>
               <button class="btn btn-gold" data-order-name="${escapeHtml(m.name)}" data-order-size="${escapeHtml(m.size || '')}">
                 <i class="fa-brands fa-whatsapp"></i> داواکردن
               </button>
@@ -785,6 +925,7 @@
         </div>
       `).join('');
       bindAdminButtons(grid);
+      bindGalleryButtons(grid, list);
       bindImageFallbacks(grid);
       grid.querySelectorAll('[data-order-name]').forEach(button => {
         button.addEventListener('click', () => window.openOrder(
@@ -886,7 +1027,31 @@
       if (event.target === event.currentTarget) closeModal('ownerProfileModal');
     });
 
+    const mediaLightbox = document.getElementById('mediaLightbox');
+    const lightboxStage = document.getElementById('lightboxStage');
+    let galleryTouchStartX = null;
+    document.getElementById('lightboxClose').addEventListener('click', () => closeModal('mediaLightbox'));
+    document.getElementById('lightboxPrevious').addEventListener('click', () => changeGallerySlide(-1));
+    document.getElementById('lightboxNext').addEventListener('click', () => changeGallerySlide(1));
+    mediaLightbox.addEventListener('click', event => {
+      if (event.target === mediaLightbox) closeModal('mediaLightbox');
+    });
+    lightboxStage.addEventListener('touchstart', event => {
+      galleryTouchStartX = event.changedTouches[0].clientX;
+    }, { passive: true });
+    lightboxStage.addEventListener('touchend', event => {
+      if (galleryTouchStartX === null) return;
+      const distance = event.changedTouches[0].clientX - galleryTouchStartX;
+      galleryTouchStartX = null;
+      if (Math.abs(distance) >= 45) changeGallerySlide(distance < 0 ? 1 : -1);
+    }, { passive: true });
+
     document.addEventListener('keydown', (event) => {
+      if (mediaLightbox.classList.contains('show')) {
+        if (event.key === 'Escape') closeModal('mediaLightbox');
+        else if (event.key === 'ArrowRight') changeGallerySlide(1);
+        else if (event.key === 'ArrowLeft') changeGallerySlide(-1);
+      }
       if (event.key === 'Escape') closeModal('ownerProfileModal');
     });
 
