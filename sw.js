@@ -1,12 +1,13 @@
-const CACHE_NAME = 'shkar-sofa-v14';
+const CACHE_NAME = 'shkar-sofa-v15';
 const ASSETS = [
   './',
   './index.html',
+  './app.js',
+  './firebase-config.js',
   './manifest.json',
   './icon-192.png',
   './icon-512.png',
-  './logo.svg',
-  './beds-fallback.svg'
+  './logo.svg'
 ];
 
 self.addEventListener('install', (event) => {
@@ -27,6 +28,16 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
+  if (new URL(event.request.url).pathname.endsWith('/firebase-config.js')) {
+    event.respondWith(
+      fetch(event.request).then((response) => {
+        const copy = response.clone();
+        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+        return response;
+      }).catch(() => caches.match(event.request))
+    );
+    return;
+  }
   event.respondWith(
     caches.match(event.request).then((cached) => {
       return cached || fetch(event.request).then((response) => {
