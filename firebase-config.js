@@ -11,5 +11,5 @@ window.SH_KAR_SOFA_FIREBASE_CONFIG = {
     measurementId: "G-5PD6TVP4HC"
   },
   // Set this to the email address of the Firebase Authentication owner account.
-  ownerEmail: "YOUR_ADMIN_EMAIL"
+  ownerEmail: "Shkar@gmail.com"
 };
