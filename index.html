@@ -67,6 +67,17 @@
     }
     .icon-btn.active { background: var(--gold); color: #111; }
     .admin-avatar { width: 100%; height: 100%; object-fit: cover; }
+    .owner-profile-modal { max-width: 380px; text-align: center; }
+    .owner-profile-modal .modal-header { text-align: right; }
+    .owner-profile-photo {
+      display: block; width: min(100%, 320px); max-height: 44vh;
+      object-fit: contain; margin: 0 auto 16px; border: 1px solid var(--border);
+      border-radius: 14px; background: #101012;
+    }
+    .owner-profile-name { color: var(--gold-light); font-size: 21px; margin-bottom: 4px; }
+    .owner-profile-title { color: var(--gold); font-size: 14px; font-weight: 700; margin-bottom: 12px; }
+    .owner-profile-location { color: var(--muted); font-size: 13px; line-height: 1.8; margin-bottom: 16px; }
+    .owner-admin-btn { min-height: 36px; padding: 8px 12px; font-size: 12px; }
     .tabs {
       display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px;
       direction: rtl; padding: 6px; margin-bottom: 14px;
@@ -259,8 +270,8 @@
           <p>SHKAR SOFA</p>
         </div>
       </div>
-      <button id="adminToggleBtn" class="icon-btn" title="چوونەژوورەوەی بەڕێوەبەر">
-        <i class="fa-solid fa-lock"></i>
+      <button id="ownerProfileBtn" class="icon-btn" type="button" title="پڕۆفایلی خاوەنی کارگە" aria-label="پڕۆفایلی خاوەنی کارگە" aria-haspopup="dialog" aria-controls="ownerProfileModal">
+        <img id="ownerAvatarImg" class="admin-avatar" src="./logo.svg" alt="" />
       </button>
     </header>
 
@@ -341,6 +352,21 @@
     <a class="btn map-link" target="_blank" rel="noopener noreferrer" href="https://maps.app.goo.gl/SNLYs5Q7fvNhD5KJ7?g_st=ac">
       <i class="fa-solid fa-map-location-dot"></i> لۆکەیشنی کارگە لەسەر ماپ
     </a>
+  </div>
+
+  <!-- Owner Profile Modal -->
+  <div id="ownerProfileModal" class="modal-backdrop" role="presentation">
+    <section class="modal owner-profile-modal" role="dialog" aria-modal="true" aria-labelledby="ownerProfileName">
+      <div class="modal-header">
+        <h2>پڕۆفایلی خاوەنی کارگە</h2>
+        <button class="icon-btn" type="button" aria-label="داخستن" onclick="closeModal('ownerProfileModal')"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <img id="ownerProfilePhoto" class="owner-profile-photo" src="./logo.svg" alt="وێنەی شکار حەسەن" />
+      <h2 id="ownerProfileName" class="owner-profile-name">شکار حەسەن</h2>
+      <p class="owner-profile-title">خاوەنی کارگە</p>
+      <p class="owner-profile-location">کارگەی قەنەفەی شکار<br />قەڵادزێ، گربداخ - بەرامبەر ئامادەیی قەڵادزێ</p>
+      <button id="ownerAdminAuthBtn" class="btn btn-gold owner-admin-btn" type="button">دۆخی بەڕێوەبەر</button>
+    </section>
   </div>
 
   <!-- Auth Modal -->
@@ -599,22 +625,9 @@
     }
 
     function updateAdminAvatar() {
-      const button = document.getElementById('adminToggleBtn');
-      const avatar = getAdminProfile().avatar;
-      button.replaceChildren();
-      if (avatar) {
-        const image = document.createElement('img');
-        image.className = 'admin-avatar';
-        image.src = avatar;
-        image.alt = 'وێنەی پڕۆفایلی بەڕێوەبەر';
-        button.append(image);
-      } else {
-        const icon = document.createElement('i');
-        icon.className = `fa-solid ${isAdmin ? 'fa-lock-open' : 'fa-lock'}`;
-        button.append(icon);
-      }
-      button.title = isAdmin ? 'دەرچوون لە دۆخی بەڕێوەبەر' : 'چوونەژوورەوەی بەڕێوەبەر';
-      button.setAttribute('aria-label', button.title);
+      const avatar = getAdminProfile().avatar || './logo.svg';
+      document.getElementById('ownerAvatarImg').src = avatar;
+      document.getElementById('ownerProfilePhoto').src = avatar;
     }
 
     function renderAdminProfilePreview(avatar) {
@@ -664,14 +677,11 @@
 
     function updateAdminUI() {
       const bar = document.getElementById('adminBar');
-      const btn = document.getElementById('adminToggleBtn');
       document.getElementById('addModelBtn').hidden = false;
       if (isAdmin) {
         bar.classList.add('show');
-        btn.classList.add('active');
       } else {
         bar.classList.remove('show');
-        btn.classList.remove('active');
       }
       updateAdminAvatar();
       renderModels();
@@ -797,17 +807,26 @@
       });
     });
 
-    document.getElementById('adminToggleBtn').addEventListener('click', () => {
-      if (isAdmin) {
-        if (confirm('دەتەوێت لە دۆخی بەڕێوەبەر دەربچیت؟')) {
-          isAdmin = false;
-          localStorage.setItem(STORAGE_SESSION, 'false');
-          updateAdminUI();
-        }
-      } else {
-        document.getElementById('authMsg').className = 'msg';
-        openModal('authModal');
-      }
+    document.getElementById('ownerProfileBtn').addEventListener('click', () => {
+      openModal('ownerProfileModal');
+    });
+
+    function openAdminAuthModal() {
+      document.getElementById('authMsg').className = 'msg';
+      openModal('authModal');
+    }
+
+    document.getElementById('ownerAdminAuthBtn').addEventListener('click', () => {
+      closeModal('ownerProfileModal');
+      openAdminAuthModal();
+    });
+
+    document.getElementById('ownerProfileModal').addEventListener('click', (event) => {
+      if (event.target === event.currentTarget) closeModal('ownerProfileModal');
+    });
+
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') closeModal('ownerProfileModal');
     });
 
     document.getElementById('logoutBtn').addEventListener('click', () => {
