@@ -1,0 +1,1 @@
+window.SH_KAR_SOFA_FIREBASE_CONFIG = null;

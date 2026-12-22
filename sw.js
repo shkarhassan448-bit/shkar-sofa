@@ -1,8 +1,9 @@
-const CACHE_NAME = 'shkar-sofa-v15';
+const CACHE_NAME = 'shkar-sofa-v16';
 const ASSETS = [
   './',
   './index.html',
   './manifest.json',
+  './firebase-config.js',
   './icon-192.png',
   './icon-512.png',
   './logo.svg',

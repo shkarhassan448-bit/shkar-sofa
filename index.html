@@ -177,6 +177,8 @@
     .video-frame iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
     .video-frame video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
     .media-preview:empty { display: none; }
+    .upload-progress { width: 100%; height: 8px; accent-color: var(--gold); }
+    .upload-status { color: var(--muted); font-size: 12px; }
     .card-body { padding: 10px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
     .card-title { font-size: 14px; font-weight: 700; color: var(--text); }
     .card-meta { font-size: 11px; color: var(--muted); }
@@ -291,6 +293,7 @@
   </style>
 </head>
 <body>
+  <script src="./firebase-config.js" onerror="console.info('Firebase config not found; using offline storage.')"></script>
   <div class="container">
     <header>
       <div class="brand">
@@ -470,7 +473,9 @@
         </div>
         <div class="field">
           <label>وێنە یان ڤیدیۆ</label>
-          <input type="file" id="modelImg" accept="image/*,video/mp4,video/webm,video/quicktime" multiple />
+          <input type="file" id="modelImg" accept="image/*,video/mp4" multiple />
+          <progress id="modelUploadProgress" class="upload-progress" max="100" value="0" hidden></progress>
+          <div id="modelUploadStatus" class="upload-status" role="status" aria-live="polite"></div>
         </div>
         <div id="existingMediaField" class="field" hidden>
           <label>میدیای ئێستا (گۆڕین یان سڕینەوە)</label>
@@ -568,6 +573,8 @@
     const STORAGE_ADMIN = 'shkar_sofa_admin_account_v1';
     const STORAGE_SESSION = 'shkar_sofa_admin_session_v1';
     const STORAGE_ADMIN_PROFILE = 'shkar_sofa_admin_profile_v1';
+    const IDB_NAME = 'shkar-sofa-offline-v1';
+    const IDB_STORE = 'cache';
 
     let currentCat = 'taqlm';
     let authMode = 'login';
@@ -576,9 +583,19 @@
     let retainedImages = [];
     let retainedVideos = [];
     let pendingAdminAvatar;
+    let adminAvatarPreviewUrl = null;
     let activeGalleryItems = [];
     let activeGalleryIndex = 0;
     let galleryReturnFocus = null;
+    let cachedModels = null;
+    let cachedProfile = null;
+    let firebaseApp = null;
+    let firebaseAuth = null;
+    let firebaseStore = null;
+    let firebaseStorage = null;
+    let firebaseEnabled = false;
+    let firebaseReady = Promise.resolve(false);
+    let idbPromise = null;
 
     const defaultModels = [
       { id: '1', name: 'تاقمی چێستەرفیڵدی شاهانە', cat: 'taqlm', size: '٣+٣+١+١', img: 'https://images.unsplash.com/photo-1555041469-a586c61ea9bc?auto=format&fit=crop&w=600&q=80' },
@@ -733,12 +750,8 @@
     function mediaFileType(file) {
       if (file.type.startsWith('image/')) return { kind: 'image' };
       const extension = file.name.split('.').pop().toLowerCase();
-      const mimeType = file.type || ({
-        mp4: 'video/mp4',
-        webm: 'video/webm',
-        mov: 'video/quicktime'
-      })[extension];
-      if (['video/mp4', 'video/webm', 'video/quicktime'].includes(mimeType)) {
+      const mimeType = file.type || (extension === 'mp4' ? 'video/mp4' : '');
+      if (mimeType === 'video/mp4' && extension === 'mp4') {
         return { kind: 'video', mimeType };
       }
       throw new Error(`جۆری ئەم فایلە پشتیوانی ناکرێت: ${file.name}`);
@@ -753,33 +766,264 @@
       });
     }
 
-    function getModels() {
-      try {
-        const raw = localStorage.getItem(STORAGE_MODELS);
-        if (raw) return JSON.parse(raw);
-      } catch (e) {}
-      localStorage.setItem(STORAGE_MODELS, JSON.stringify(defaultModels));
-      return defaultModels;
+    function openOfflineDb() {
+      if (!('indexedDB' in window)) return Promise.resolve(null);
+      if (!idbPromise) {
+        idbPromise = new Promise((resolve, reject) => {
+          const request = indexedDB.open(IDB_NAME, 1);
+          request.onupgradeneeded = () => {
+            if (!request.result.objectStoreNames.contains(IDB_STORE)) {
+              request.result.createObjectStore(IDB_STORE, { keyPath: 'key' });
+            }
+          };
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error || new Error('IndexedDB could not be opened.'));
+        });
+      }
+      return idbPromise;
     }
 
-    function saveModels(list) {
-      localStorage.setItem(STORAGE_MODELS, JSON.stringify(list));
+    async function offlineGet(key) {
+      const db = await openOfflineDb();
+      if (!db) return null;
+      return new Promise((resolve, reject) => {
+        const request = db.transaction(IDB_STORE, 'readonly').objectStore(IDB_STORE).get(key);
+        request.onsuccess = () => resolve(request.result ? request.result.value : null);
+        request.onerror = () => reject(request.error || new Error('IndexedDB read failed.'));
+      });
+    }
+
+    async function offlinePut(key, value) {
+      const db = await openOfflineDb();
+      if (!db) return;
+      return new Promise((resolve, reject) => {
+        const request = db.transaction(IDB_STORE, 'readwrite').objectStore(IDB_STORE).put({ key, value });
+        request.onsuccess = () => resolve();
+        request.onerror = () => reject(request.error || new Error('IndexedDB write failed.'));
+      });
+    }
+
+    async function loadOfflineCache() {
+      try {
+        const models = await offlineGet('models');
+        if (Array.isArray(models)) cachedModels = models;
+        const profile = await offlineGet('profile');
+        if (profile && typeof profile === 'object') cachedProfile = profile;
+      } catch (error) {
+        console.warn('Unable to load the IndexedDB offline cache.', error);
+      }
+    }
+
+    function getModels() {
+      if (cachedModels) return cachedModels;
+      try {
+        const raw = localStorage.getItem(STORAGE_MODELS);
+        if (raw) {
+          const models = JSON.parse(raw);
+          if (Array.isArray(models)) return (cachedModels = models);
+        }
+      } catch (error) {
+        console.warn('Unable to read the local catalog cache.', error);
+      }
+      return (cachedModels = defaultModels);
+    }
+
+    async function saveModels(list, syncCloud = true) {
+      cachedModels = list;
+      let savedLocally = false;
+      try {
+        localStorage.setItem(STORAGE_MODELS, JSON.stringify(list));
+        savedLocally = true;
+      } catch (error) {
+        console.warn('The catalog could not fit in localStorage; keeping it in IndexedDB.', error);
+      }
+      try {
+        await offlinePut('models', list);
+        savedLocally = true;
+      } catch (error) {
+        console.warn('Unable to persist the catalog in IndexedDB.', error);
+        if (!savedLocally) throw error;
+      }
+      if (syncCloud && await firebaseReady && firebaseEnabled) {
+        const cloudList = await prepareModelsForCloud(list);
+        await firebaseStore.doc('catalog/public').set({ items: cloudList, updatedAt: firebase.firestore.FieldValue.serverTimestamp() });
+        cachedModels = cloudList;
+        try {
+          localStorage.setItem(STORAGE_MODELS, JSON.stringify(cloudList));
+        } catch (error) {
+          console.warn('The synchronized catalog could not fit in localStorage.', error);
+        }
+        await offlinePut('models', cloudList);
+      }
     }
 
     function getAdminProfile() {
-      const raw = localStorage.getItem(STORAGE_ADMIN_PROFILE);
-      if (!raw) return { name: '', title: '', avatar: '' };
+      if (cachedProfile) return cachedProfile;
       try {
+        const raw = localStorage.getItem(STORAGE_ADMIN_PROFILE);
+        if (!raw) return (cachedProfile = { name: '', title: '', avatar: '' });
         const profile = JSON.parse(raw);
-        return {
+        return (cachedProfile = {
           name: typeof profile.name === 'string' ? profile.name : '',
           title: typeof profile.title === 'string' ? profile.title : '',
-          avatar: typeof profile.avatar === 'string' && profile.avatar.startsWith('data:image/') ? profile.avatar : ''
-        };
+          avatar: typeof profile.avatar === 'string' ? profile.avatar : ''
+        });
       } catch (error) {
         console.error('Unable to read the saved admin profile.', error);
-        return { name: '', title: '', avatar: '' };
+        return (cachedProfile = { name: '', title: '', avatar: '' });
       }
+    }
+
+    async function saveAdminProfile(profile, syncCloud = true) {
+      cachedProfile = profile;
+      let savedLocally = false;
+      try {
+        localStorage.setItem(STORAGE_ADMIN_PROFILE, JSON.stringify(profile));
+        savedLocally = true;
+      } catch (error) {
+        console.warn('The profile could not fit in localStorage; keeping it in IndexedDB.', error);
+      }
+      try {
+        await offlinePut('profile', profile);
+        savedLocally = true;
+      } catch (error) {
+        console.warn('Unable to persist the profile in IndexedDB.', error);
+        if (!savedLocally) throw error;
+      }
+      if (syncCloud && await firebaseReady && firebaseEnabled) {
+        if (profile.avatar.startsWith('data:')) {
+          profile.avatar = await uploadDataUrlToStorage(profile.avatar, 'profile/avatar');
+          cachedProfile = profile;
+          try {
+            localStorage.setItem(STORAGE_ADMIN_PROFILE, JSON.stringify(profile));
+          } catch (error) {
+            console.warn('The synchronized profile could not fit in localStorage.', error);
+          }
+          await offlinePut('profile', profile);
+        }
+        await firebaseStore.doc('site/profile').set({
+          name: profile.name,
+          title: profile.title,
+          avatar: profile.avatar,
+          updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+        });
+      }
+    }
+
+    function loadFirebaseScript(src) {
+      return new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = src;
+        script.onload = resolve;
+        script.onerror = () => reject(new Error(`Unable to load Firebase SDK: ${src}`));
+        document.head.append(script);
+      });
+    }
+
+    async function initializeFirebase() {
+      const options = window.SH_KAR_SOFA_FIREBASE_CONFIG?.firebase;
+      if (!options || !options.apiKey || !options.projectId || !options.appId || !options.storageBucket) return false;
+      try {
+        const version = '10.14.1';
+        for (const service of ['app', 'auth', 'firestore', 'storage']) {
+          await loadFirebaseScript(`https://www.gstatic.com/firebasejs/${version}/firebase-${service}-compat.js`);
+        }
+        firebaseApp = firebase.initializeApp(options);
+        firebaseAuth = firebaseApp.auth();
+        firebaseStore = firebaseApp.firestore();
+        firebaseStorage = firebaseApp.storage();
+        firebaseEnabled = true;
+        const ownerEmail = String(window.SH_KAR_SOFA_FIREBASE_CONFIG.ownerEmail || '').toLowerCase();
+        firebaseAuth.onAuthStateChanged(user => {
+          isAdmin = Boolean(user && ownerEmail && user.email && user.email.toLowerCase() === ownerEmail);
+          if (isAdmin) loadAdminProfileEditor();
+          updateAdminUI();
+        });
+        firebaseStore.doc('catalog/public').onSnapshot(snapshot => {
+          const items = snapshot.exists && snapshot.data().items;
+          if (Array.isArray(items)) {
+            cachedModels = items;
+            void saveModels(items, false).catch(error => console.error('Unable to cache the cloud catalog.', error));
+            renderModels();
+          }
+        }, error => console.error('Unable to sync the cloud catalog.', error));
+        firebaseStore.doc('site/profile').onSnapshot(snapshot => {
+          if (!snapshot.exists) return;
+          const profile = snapshot.data();
+          cachedProfile = {
+            name: typeof profile.name === 'string' ? profile.name : '',
+            title: typeof profile.title === 'string' ? profile.title : '',
+            avatar: typeof profile.avatar === 'string' ? profile.avatar : ''
+          };
+          void saveAdminProfile(cachedProfile, false).catch(error => console.error('Unable to cache the cloud profile.', error));
+          updateAdminAvatar();
+          if (isAdmin) loadAdminProfileEditor();
+        }, error => console.error('Unable to sync the owner profile.', error));
+        return true;
+      } catch (error) {
+        firebaseEnabled = false;
+        console.error('Firebase is configured but could not be initialized; using the offline cache.', error);
+        return false;
+      }
+    }
+
+    function updateUploadProgress(percent, status) {
+      const progress = document.getElementById('modelUploadProgress');
+      const label = document.getElementById('modelUploadStatus');
+      progress.hidden = !status;
+      progress.value = percent;
+      label.textContent = status || '';
+    }
+
+    async function uploadMediaFile(file, path, onProgress = () => {}) {
+      if (!firebaseEnabled) {
+        onProgress(100);
+        return await readFileAsDataUrl(file);
+      }
+      const type = mediaFileType(file);
+      const contentType = type.kind === 'video' ? 'video/mp4' : file.type;
+      const task = firebaseStorage.ref(path).put(file, { contentType });
+      await new Promise((resolve, reject) => {
+        task.on('state_changed', snapshot => {
+          onProgress(snapshot.totalBytes ? snapshot.bytesTransferred / snapshot.totalBytes * 100 : 0);
+        }, reject, resolve);
+      });
+      return task.snapshot.ref.getDownloadURL();
+    }
+
+    async function uploadDataUrlToStorage(dataUrl, path) {
+      const match = /^data:([^;,]+);base64,/.exec(dataUrl);
+      if (!match) throw new Error('The cached media format is not supported.');
+      const task = firebaseStorage.ref(path).putString(dataUrl, 'data_url', { contentType: match[1] });
+      await new Promise((resolve, reject) => task.on('state_changed', () => {}, reject, resolve));
+      return task.snapshot.ref.getDownloadURL();
+    }
+
+    async function prepareModelsForCloud(models) {
+      const prepared = [];
+      for (const model of models) {
+        const next = { ...model };
+        const media = getItemMedia(model);
+        next.images = [];
+        for (const [index, url] of media.images.entries()) {
+          next.images.push(url.startsWith('data:') ? await uploadDataUrlToStorage(url, `catalog/${model.id}/image-${index}`) : url);
+        }
+        next.videos = [];
+        for (const [index, video] of media.videos.entries()) {
+          const nextVideo = { ...video };
+          if (nextVideo.url.startsWith('data:')) {
+            nextVideo.url = await uploadDataUrlToStorage(nextVideo.url, `catalog/${model.id}/video-${index}.mp4`);
+          }
+          next.videos.push(nextVideo);
+        }
+        prepared.push(next);
+      }
+      return prepared;
+    }
+
+    function makeStoragePath(folder, file) {
+      const id = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      return `${folder}/${id}-${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
     }
 
     function updateAdminAvatar() {
@@ -791,9 +1035,12 @@
     function renderAdminProfilePreview(avatar) {
       const preview = document.getElementById('adminProfilePreview');
       preview.replaceChildren();
+      if (adminAvatarPreviewUrl) URL.revokeObjectURL(adminAvatarPreviewUrl);
+      adminAvatarPreviewUrl = null;
       if (avatar) {
+        adminAvatarPreviewUrl = avatar instanceof File ? URL.createObjectURL(avatar) : null;
         const image = document.createElement('img');
-        image.src = avatar;
+        image.src = adminAvatarPreviewUrl || avatar;
         image.alt = 'پێشبینینی وێنەی پڕۆفایل';
         preview.append(image);
       } else {
@@ -944,9 +1191,14 @@
       });
     }
 
-    window.deleteModel = function(id) {
+    window.deleteModel = async function(id) {
       if (!confirm('دڵنیایت لە سڕینەوەی ئەم مۆدێلە؟')) return;
-      saveModels(getModels().filter(m => m.id !== id));
+      try {
+        await saveModels(getModels().filter(m => m.id !== id));
+      } catch (error) {
+        alert('مۆدێلەکە لەسەر ئامێرەکەت سڕایەوە، بەڵام هاوکاتکردنی Firebase سەرکەوتوو نەبوو.');
+        console.error('Unable to sync the deleted catalog item.', error);
+      }
       renderModels();
     };
 
@@ -1055,7 +1307,14 @@
       if (event.key === 'Escape') closeModal('ownerProfileModal');
     });
 
-    document.getElementById('logoutBtn').addEventListener('click', () => {
+    document.getElementById('logoutBtn').addEventListener('click', async () => {
+      if (firebaseEnabled && firebaseAuth) {
+        try {
+          await firebaseAuth.signOut();
+        } catch (error) {
+          console.error('Unable to sign out of Firebase.', error);
+        }
+      }
       isAdmin = false;
       localStorage.setItem(STORAGE_SESSION, 'false');
       updateAdminUI();
@@ -1079,7 +1338,7 @@
         return;
       }
       try {
-        pendingAdminAvatar = await readFileAsDataUrl(file);
+        pendingAdminAvatar = file;
         renderAdminProfilePreview(pendingAdminAvatar);
         msg.className = 'msg';
       } catch (error) {
@@ -1095,17 +1354,21 @@
       document.getElementById('adminProfileMsg').className = 'msg';
     });
 
-    document.getElementById('adminProfileForm').addEventListener('submit', (event) => {
+    document.getElementById('adminProfileForm').addEventListener('submit', async (event) => {
       event.preventDefault();
       const msg = document.getElementById('adminProfileMsg');
       const profile = getAdminProfile();
-      const nextProfile = {
-        name: document.getElementById('adminProfileName').value.trim(),
-        title: document.getElementById('adminProfileTitle').value.trim(),
-        avatar: pendingAdminAvatar === undefined ? profile.avatar : pendingAdminAvatar || ''
-      };
+      let avatar = pendingAdminAvatar === undefined ? profile.avatar : pendingAdminAvatar || '';
       try {
-        localStorage.setItem(STORAGE_ADMIN_PROFILE, JSON.stringify(nextProfile));
+        if (avatar instanceof File) {
+          avatar = await uploadMediaFile(avatar, makeStoragePath('profile', avatar));
+        }
+        const nextProfile = {
+          name: document.getElementById('adminProfileName').value.trim(),
+          title: document.getElementById('adminProfileTitle').value.trim(),
+          avatar
+        };
+        await saveAdminProfile(nextProfile);
         msg.className = 'msg ok';
         msg.textContent = 'پڕۆفایل پاشەکەوت کرا.';
         pendingAdminAvatar = undefined;
@@ -1113,7 +1376,7 @@
         updateAdminAvatar();
       } catch (error) {
         msg.className = 'msg err';
-        msg.textContent = 'پاشەکەوتکردنی پڕۆفایل سەرکەوتوو نەبوو. تکایە وێنەیەکی بچووکتر هەڵبژێرە.';
+        msg.textContent = 'پاشەکەوتی ناوخۆیی کرا، بەڵام هاوکاتکردنی Firebase سەرکەوتوو نەبوو.';
         console.error('Unable to save the admin profile.', error);
       }
     });
@@ -1152,11 +1415,32 @@
       });
     });
 
-    document.getElementById('authForm').addEventListener('submit', (e) => {
+    document.getElementById('authForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       const email = document.getElementById('authEmail').value.trim().toLowerCase();
       const pw = document.getElementById('authPassword').value;
       const msg = document.getElementById('authMsg');
+      if (await firebaseReady && firebaseEnabled) {
+        try {
+          if (authMode === 'signup') {
+            await firebaseAuth.createUserWithEmailAndPassword(email, pw);
+          } else {
+            await firebaseAuth.signInWithEmailAndPassword(email, pw);
+          }
+          const ownerEmail = String(window.SH_KAR_SOFA_FIREBASE_CONFIG.ownerEmail || '').toLowerCase();
+          if (!ownerEmail || email !== ownerEmail) {
+            await firebaseAuth.signOut();
+            throw new Error('تەنها هەژماری خاوەنەکە دەتوانێت بەڕێوەبەر بێت.');
+          }
+          closeModal('authModal');
+          loadAdminProfileEditor();
+          updateAdminUI();
+        } catch (error) {
+          msg.className = 'msg err';
+          msg.textContent = error.message || 'چوونەژوورەوە سەرکەوتوو نەبوو.';
+        }
+        return;
+      }
       const saved = JSON.parse(localStorage.getItem(STORAGE_ADMIN) || 'null');
 
       if (authMode === 'signup') {
@@ -1204,7 +1488,7 @@
           ${preview}
           <div class="media-edit-controls">
             <label class="media-replace-label"><i class="fa-solid fa-rotate"></i> گۆڕین
-              <input type="file" accept="image/*,video/mp4,video/webm,video/quicktime" data-replace-kind="${item.kind}" data-replace-index="${item.index}" />
+              <input type="file" accept="image/*,video/mp4" data-replace-kind="${item.kind}" data-replace-index="${item.index}" />
             </label>
             <button type="button" class="media-remove-btn" data-remove-kind="${item.kind}" data-remove-index="${item.index}">
               <i class="fa-solid fa-trash"></i> سڕینەوە
@@ -1259,7 +1543,8 @@
       const msg = document.getElementById('addModelMsg');
       try {
         const type = mediaFileType(file);
-        const url = await readFileAsDataUrl(file);
+        updateUploadProgress(0, `بارکردنی ${file.name}...`);
+        const url = await uploadMediaFile(file, makeStoragePath('catalog/media', file), percent => updateUploadProgress(percent, `بارکردنی ${file.name}... ${Math.round(percent)}%`));
         const kind = input.dataset.replaceKind;
         const index = Number(input.dataset.replaceIndex);
         if (kind === 'image') retainedImages.splice(index, 1);
@@ -1268,7 +1553,9 @@
         else retainedVideos.push({ type: 'video', mimeType: type.mimeType, url });
         renderExistingMedia();
         msg.className = 'msg';
+        updateUploadProgress(0, '');
       } catch (error) {
+        updateUploadProgress(0, '');
         msg.className = 'msg err';
         msg.textContent = error.message || 'گۆڕینی میدیا سەرکەوتوو نەبوو.';
       }
@@ -1284,9 +1571,11 @@
       try {
         const images = [...retainedImages];
         const videos = retainedVideos.map(video => ({ ...video }));
-        for (const file of files) {
+        for (const [index, file] of files.entries()) {
           const type = mediaFileType(file);
-          const url = await readFileAsDataUrl(file);
+          const status = `بارکردنی ${index + 1} لە ${files.length}: ${file.name}`;
+          updateUploadProgress(0, status);
+          const url = await uploadMediaFile(file, makeStoragePath(`catalog/${editingModelId || 'new'}`, file), percent => updateUploadProgress(percent, `${status} (${Math.round(percent)}%)`));
           if (type.kind === 'image') images.push(url);
           else videos.push({ type: 'video', mimeType: type.mimeType, url });
         }
@@ -1304,7 +1593,7 @@
         } else {
           list.unshift(model);
         }
-        saveModels(list);
+        await saveModels(list);
         currentCat = cat;
         document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.cat === cat));
         document.getElementById('addForm').reset();
@@ -1315,9 +1604,11 @@
         document.getElementById('existingMediaField').hidden = true;
         renderExistingMedia();
         updateMediaPreview();
+        updateUploadProgress(0, '');
         closeModal('addModal');
         renderModels();
       } catch (error) {
+        updateUploadProgress(0, '');
         msg.className = 'msg err';
         msg.textContent = error.message || 'پاشەکەوتکردنی مۆدێل سەرکەوتوو نەبوو.';
       }
@@ -1344,6 +1635,13 @@
 
     loadAdminProfileEditor();
     updateAdminUI();
+    firebaseReady = loadOfflineCache().then(() => {
+      loadAdminProfileEditor();
+      updateAdminAvatar();
+      renderModels();
+      return initializeFirebase();
+    });
+    firebaseReady.then(() => updateAdminUI());
 
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
