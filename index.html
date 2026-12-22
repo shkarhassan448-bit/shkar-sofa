@@ -594,12 +594,6 @@
     let galleryReturnFocus = null;
     let cachedModels = null;
     let cachedProfile = null;
-    let localModelsForFirebasePublish = null;
-    let localProfileForFirebasePublish = null;
-    let firebaseCatalogLoaded = false;
-    let firebaseCatalogHasData = false;
-    let firebaseProfileLoaded = false;
-    let firebaseProfileHasData = false;
     let firebaseApp = null;
     let firebaseAuth = null;
     let firebaseStore = null;
@@ -673,11 +667,78 @@
     }
 
     function getItemMedia(item) {
-      const images = (Array.isArray(item.images) ? item.images : item.img ? [item.img] : [])
+      const images = (Array.isArray(item.images) && item.images.length ? item.images : item.img ? [item.img] : [])
         .filter(src => typeof src === 'string' && src);
       const videos = (Array.isArray(item.videos) ? item.videos : [])
         .filter(video => video && typeof video.url === 'string' && video.url);
       return { images, videos };
+    }
+
+    function mergeCatalogMedia(items, cachedItems, mediaOmitted = false) {
+      const cachedById = new Map(cachedItems.map(item => [String(item.id), item]));
+      return items.map(item => {
+        const cached = cachedById.get(String(item.id));
+        if (!cached) return item;
+        const remoteMedia = getItemMedia(item);
+        const cachedMedia = getItemMedia(cached);
+        const mergeMissing = mediaOmitted || item.mediaOmitted;
+        const images = remoteMedia.images.length
+          ? mergeMissing ? [...new Set([...remoteMedia.images, ...cachedMedia.images])] : remoteMedia.images
+          : cachedMedia.images;
+        const videos = remoteMedia.videos.length
+          ? mergeMissing
+            ? [...remoteMedia.videos, ...cachedMedia.videos.filter(video =>
+                !remoteMedia.videos.some(remoteVideo => remoteVideo.url === video.url))]
+            : remoteMedia.videos
+          : cachedMedia.videos;
+        return {
+          ...cached,
+          ...item,
+          images,
+          videos,
+          img: typeof item.img === 'string' && item.img
+            ? item.img
+            : typeof cached.img === 'string' ? cached.img : ''
+        };
+      });
+    }
+
+    function firestorePayloadBytes(value) {
+      return new Blob([JSON.stringify(value)]).size;
+    }
+
+    function trimInlineMediaToFit(models) {
+      const candidates = [];
+      models.forEach((model, modelIndex) => {
+        model.images.forEach(url => {
+          if (url.startsWith('data:')) candidates.push({ modelIndex, kind: 'image', url, size: url.length });
+        });
+        model.videos.forEach(video => {
+          if (video.url.startsWith('data:')) {
+            candidates.push({ modelIndex, kind: 'video', url: video.url, size: video.url.length });
+          }
+        });
+      });
+      candidates.sort((left, right) => right.size - left.size);
+
+      let mediaOmitted = false;
+      for (const candidate of candidates) {
+        if (firestorePayloadBytes({ items: models }) <= FIRESTORE_SAFE_DOCUMENT_BYTES) break;
+        const model = models[candidate.modelIndex];
+        if (candidate.kind === 'image') {
+          const index = model.images.indexOf(candidate.url);
+          if (index < 0) continue;
+          model.images.splice(index, 1);
+          if (model.img === candidate.url) model.img = '';
+        } else {
+          const index = model.videos.findIndex(video => video.url === candidate.url);
+          if (index < 0) continue;
+          model.videos.splice(index, 1);
+        }
+        model.mediaOmitted = true;
+        mediaOmitted = true;
+      }
+      return mediaOmitted;
     }
 
     function renderCardCover(item, index) {
@@ -871,16 +932,7 @@
       }
       if (syncCloud && await firebaseReady && firebaseEnabled) {
         let cloudList = await prepareModelsForCloud(list);
-        let inlineMediaOmitted = false;
-        if (new Blob([JSON.stringify({ items: cloudList })]).size > FIRESTORE_SAFE_DOCUMENT_BYTES) {
-          cloudList = cloudList.map(model => ({
-            ...model,
-            img: typeof model.img === 'string' && model.img.startsWith('data:') ? '' : model.img,
-            images: model.images.filter(url => !url.startsWith('data:')),
-            videos: model.videos.filter(video => !video.url.startsWith('data:'))
-          }));
-          inlineMediaOmitted = true;
-        }
+        const inlineMediaOmitted = trimInlineMediaToFit(cloudList);
         await firebaseStore.doc('catalog/public').set(sanitizeFirestorePayload({
           items: cloudList,
           mediaOmitted: inlineMediaOmitted,
@@ -888,7 +940,6 @@
         }));
         const locallySavedList = inlineMediaOmitted ? list : cloudList;
         cachedModels = locallySavedList;
-        if (inlineMediaOmitted) localModelsForFirebasePublish = locallySavedList;
         try {
           localStorage.setItem(STORAGE_MODELS, JSON.stringify(locallySavedList));
         } catch (error) {
@@ -914,17 +965,6 @@
       } catch (error) {
         console.error('Unable to read the saved admin profile.', error);
         return (cachedProfile = { name: '', title: '', avatar: '' });
-      }
-    }
-
-    function applyFirebaseFallbacks() {
-      if (firebaseCatalogLoaded && !firebaseCatalogHasData) {
-        cachedModels = isAdmin ? localModelsForFirebasePublish : defaultModels;
-      }
-      if (firebaseProfileLoaded && !firebaseProfileHasData) {
-        cachedProfile = isAdmin
-          ? localProfileForFirebasePublish
-          : { name: '', title: '', avatar: '' };
       }
     }
 
@@ -956,10 +996,15 @@
         let inlineAvatarOmitted = false;
         if (profile.avatar.startsWith('data:')) {
           cloudAvatar = await uploadDataUrlToStorage(profile.avatar, 'profile/avatar');
-          if (cloudAvatar.startsWith('data:') && new Blob([cloudAvatar]).size > FIRESTORE_SAFE_DOCUMENT_BYTES) {
+          if (cloudAvatar.startsWith('data:') && firestorePayloadBytes({
+            name: profile.name,
+            title: profile.title,
+            avatar: cloudAvatar,
+            avatarOmitted: false,
+            avatarRemoved: false
+          }) > FIRESTORE_SAFE_DOCUMENT_BYTES) {
             cloudAvatar = '';
             inlineAvatarOmitted = true;
-            localProfileForFirebasePublish = profile;
           } else {
             profile.avatar = cloudAvatar;
             cachedProfile = profile;
@@ -976,6 +1021,7 @@
           title: profile.title,
           avatar: cloudAvatar,
           avatarOmitted: inlineAvatarOmitted,
+          avatarRemoved: !cloudAvatar && !inlineAvatarOmitted,
           updatedAt: firebase.firestore.FieldValue.serverTimestamp()
         }));
         return inlineAvatarOmitted;
@@ -1041,40 +1087,32 @@
         firebaseEnabled = true;
         firebaseAuth.onAuthStateChanged(user => {
           isAdmin = Boolean(user && isOwnerEmail(user.email));
-          applyFirebaseFallbacks();
           if (isAdmin) loadAdminProfileEditor();
           updateAdminUI();
         });
         firebaseStore.doc('catalog/public').onSnapshot(snapshot => {
           const data = snapshot.exists ? snapshot.data() : null;
           const items = data && data.items;
-          firebaseCatalogLoaded = true;
-          firebaseCatalogHasData = Array.isArray(items);
-          if (firebaseCatalogHasData) {
-            cachedModels = data.mediaOmitted && isAdmin && localModelsForFirebasePublish
-              ? localModelsForFirebasePublish
-              : items;
+          if (Array.isArray(items) && items.length) {
+            cachedModels = mergeCatalogMedia(items, getModels(), Boolean(data.mediaOmitted));
             void saveModels(cachedModels, false).catch(error => console.error('Unable to cache the cloud catalog.', error));
-          } else {
-            applyFirebaseFallbacks();
           }
           renderModels();
         }, error => console.error('Unable to sync the cloud catalog.', error));
         firebaseStore.doc('site/profile').onSnapshot(snapshot => {
-          firebaseProfileLoaded = true;
-          firebaseProfileHasData = snapshot.exists;
           if (snapshot.exists) {
             const profile = snapshot.data();
+            const localProfile = getAdminProfile();
             cachedProfile = {
-              name: typeof profile.name === 'string' ? profile.name : '',
-              title: typeof profile.title === 'string' ? profile.title : '',
-              avatar: profile.avatarOmitted && isAdmin && localProfileForFirebasePublish
-                ? localProfileForFirebasePublish.avatar
-                : typeof profile.avatar === 'string' ? profile.avatar : ''
+              name: typeof profile.name === 'string' ? profile.name : localProfile.name,
+              title: typeof profile.title === 'string' ? profile.title : localProfile.title,
+              avatar: profile.avatarOmitted
+                ? localProfile.avatar
+                : typeof profile.avatar === 'string' && profile.avatar
+                  ? profile.avatar
+                  : profile.avatarRemoved ? '' : localProfile.avatar
             };
             void saveAdminProfile(cachedProfile, false).catch(error => console.error('Unable to cache the cloud profile.', error));
-          } else {
-            applyFirebaseFallbacks();
           }
           updateAdminAvatar();
           if (isAdmin) loadAdminProfileEditor();
@@ -1135,6 +1173,7 @@
       const prepared = [];
       for (const model of models) {
         const next = { ...model };
+        delete next.mediaOmitted;
         const media = getItemMedia(model);
         next.images = [];
         for (const [index, url] of media.images.entries()) {
@@ -1822,8 +1861,8 @@
     loadAdminProfileEditor();
     updateAdminUI();
     firebaseReady = loadOfflineCache().then(() => {
-      localModelsForFirebasePublish = getModels();
-      localProfileForFirebasePublish = { ...getAdminProfile() };
+      getModels();
+      getAdminProfile();
       loadAdminProfileEditor();
       updateAdminAvatar();
       renderModels();

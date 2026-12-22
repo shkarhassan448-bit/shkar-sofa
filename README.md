@@ -4,9 +4,10 @@
 
 The catalog and owner profile are cached in IndexedDB (with localStorage as a
 secondary fallback). To share changes between visitors, create a Firebase
-project and enable **Authentication (Email/Password)**, **Cloud Firestore**,
-and **Cloud Storage**. Firebase configuration is public client configuration,
-not a place for service-account keys.
+project and enable **Authentication (Email/Password)** and **Cloud Firestore**.
+**Cloud Storage** is optional but needed for larger media files. Firebase
+configuration is public client configuration, not a place for service-account
+keys.
 
 Replace the `null` in `firebase-config.js` with your Firebase web app settings
 and the email used by the owner account:
@@ -89,4 +90,6 @@ service firebase.storage {
 ```
 
 The media editor uploads selected photos and MP4 files directly to Storage and
-shows transfer progress. Firestore stores the resulting download URLs.
+shows transfer progress. If Storage is unavailable, small data-URL images are
+kept in Firestore when they fit within its document size limit; media that cannot
+fit remains in the local offline cache.
