@@ -123,7 +123,7 @@
       flex-direction: column; align-items: stretch; gap: 12px;
     }
     .admin-bar.show { display: flex; }
-    .admin-bar-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .admin-bar-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
     .admin-profile-editor {
       padding: 12px; border: 1px solid var(--border); border-radius: 10px;
       background: rgba(0,0,0,0.18);
@@ -337,8 +337,10 @@
     <div id="adminBar" class="admin-bar">
       <div class="admin-bar-actions">
         <button id="addModelBtn" class="btn btn-gold"><i class="fa-solid fa-plus"></i> زیادکردنی مۆدێلی نوێ</button>
+        <button id="publishFirebaseBtn" class="btn btn-gold" type="button">Publish / Sync to Firebase</button>
         <button id="logoutBtn" class="btn btn-ghost"><i class="fa-solid fa-right-from-bracket"></i> دەرچوون</button>
       </div>
+      <div id="firebaseSyncMsg" class="msg" role="status" aria-live="polite"></div>
       <section class="admin-profile-editor" aria-labelledby="adminProfileTitle">
         <h3 id="adminProfileTitle">پڕۆفایلی بەڕێوەبەر</h3>
         <form id="adminProfileForm">
@@ -589,6 +591,12 @@
     let galleryReturnFocus = null;
     let cachedModels = null;
     let cachedProfile = null;
+    let localModelsForFirebasePublish = null;
+    let localProfileForFirebasePublish = null;
+    let firebaseCatalogLoaded = false;
+    let firebaseCatalogHasData = false;
+    let firebaseProfileLoaded = false;
+    let firebaseProfileHasData = false;
     let firebaseApp = null;
     let firebaseAuth = null;
     let firebaseStore = null;
@@ -874,6 +882,17 @@
       }
     }
 
+    function applyFirebaseFallbacks() {
+      if (firebaseCatalogLoaded && !firebaseCatalogHasData) {
+        cachedModels = isAdmin ? localModelsForFirebasePublish : defaultModels;
+      }
+      if (firebaseProfileLoaded && !firebaseProfileHasData) {
+        cachedProfile = isAdmin
+          ? localProfileForFirebasePublish
+          : { name: '', title: '', avatar: '' };
+      }
+    }
+
     async function saveAdminProfile(profile, syncCloud = true) {
       cachedProfile = profile;
       let savedLocally = false;
@@ -890,6 +909,7 @@
         console.warn('Unable to persist the profile in IndexedDB.', error);
         if (!savedLocally) throw error;
       }
+      updateAdminAvatar();
       if (syncCloud && await firebaseReady && firebaseEnabled) {
         if (profile.avatar.startsWith('data:')) {
           profile.avatar = await uploadDataUrlToStorage(profile.avatar, 'profile/avatar');
@@ -936,26 +956,37 @@
         const ownerEmail = String(window.SH_KAR_SOFA_FIREBASE_CONFIG.ownerEmail || '').toLowerCase();
         firebaseAuth.onAuthStateChanged(user => {
           isAdmin = Boolean(user && ownerEmail && user.email && user.email.toLowerCase() === ownerEmail);
+          applyFirebaseFallbacks();
           if (isAdmin) loadAdminProfileEditor();
           updateAdminUI();
         });
         firebaseStore.doc('catalog/public').onSnapshot(snapshot => {
-          const items = snapshot.exists && snapshot.data().items;
-          if (Array.isArray(items)) {
+          const data = snapshot.exists ? snapshot.data() : null;
+          const items = data && data.items;
+          firebaseCatalogLoaded = true;
+          firebaseCatalogHasData = Array.isArray(items);
+          if (firebaseCatalogHasData) {
             cachedModels = items;
             void saveModels(items, false).catch(error => console.error('Unable to cache the cloud catalog.', error));
-            renderModels();
+          } else {
+            applyFirebaseFallbacks();
           }
+          renderModels();
         }, error => console.error('Unable to sync the cloud catalog.', error));
         firebaseStore.doc('site/profile').onSnapshot(snapshot => {
-          if (!snapshot.exists) return;
-          const profile = snapshot.data();
-          cachedProfile = {
-            name: typeof profile.name === 'string' ? profile.name : '',
-            title: typeof profile.title === 'string' ? profile.title : '',
-            avatar: typeof profile.avatar === 'string' ? profile.avatar : ''
-          };
-          void saveAdminProfile(cachedProfile, false).catch(error => console.error('Unable to cache the cloud profile.', error));
+          firebaseProfileLoaded = true;
+          firebaseProfileHasData = snapshot.exists;
+          if (snapshot.exists) {
+            const profile = snapshot.data();
+            cachedProfile = {
+              name: typeof profile.name === 'string' ? profile.name : '',
+              title: typeof profile.title === 'string' ? profile.title : '',
+              avatar: typeof profile.avatar === 'string' ? profile.avatar : ''
+            };
+            void saveAdminProfile(cachedProfile, false).catch(error => console.error('Unable to cache the cloud profile.', error));
+          } else {
+            applyFirebaseFallbacks();
+          }
           updateAdminAvatar();
           if (isAdmin) loadAdminProfileEditor();
         }, error => console.error('Unable to sync the owner profile.', error));
@@ -1027,9 +1058,12 @@
     }
 
     function updateAdminAvatar() {
-      const avatar = getAdminProfile().avatar || './logo.svg';
+      const profile = getAdminProfile();
+      const avatar = profile.avatar || './logo.svg';
       document.getElementById('ownerAvatarImg').src = avatar;
       document.getElementById('ownerProfilePhoto').src = avatar;
+      document.getElementById('ownerProfileName').textContent = profile.name || 'شکار حەسەن';
+      document.querySelector('.owner-profile-title').textContent = profile.title || 'خاوەنی کارگە';
     }
 
     function renderAdminProfilePreview(avatar) {
@@ -1381,6 +1415,45 @@
       }
     });
 
+    document.getElementById('publishFirebaseBtn').addEventListener('click', async (event) => {
+      const button = event.currentTarget;
+      const msg = document.getElementById('firebaseSyncMsg');
+      button.disabled = true;
+      msg.className = 'msg';
+      try {
+        if (!await firebaseReady || !firebaseEnabled) {
+          throw new Error('Firebase is not configured or available.');
+        }
+        const user = firebaseAuth && firebaseAuth.currentUser;
+        const ownerEmail = String(window.SH_KAR_SOFA_FIREBASE_CONFIG.ownerEmail || '').toLowerCase();
+        if (!isAdmin || !user || !ownerEmail || !user.email || user.email.toLowerCase() !== ownerEmail) {
+          throw new Error('Sign in with the configured owner account before publishing.');
+        }
+        const currentProfile = getAdminProfile();
+        let avatar = pendingAdminAvatar === undefined ? currentProfile.avatar : pendingAdminAvatar || '';
+        if (avatar instanceof File) {
+          avatar = await uploadMediaFile(avatar, makeStoragePath('profile', avatar));
+        }
+        await saveModels(getModels());
+        await saveAdminProfile({
+          name: document.getElementById('adminProfileName').value.trim(),
+          title: document.getElementById('adminProfileTitle').value.trim(),
+          avatar
+        });
+        pendingAdminAvatar = undefined;
+        document.getElementById('adminProfileAvatar').value = '';
+        renderAdminProfilePreview(avatar);
+        msg.className = 'msg ok';
+        msg.textContent = 'Catalog and owner profile published to Firebase.';
+      } catch (error) {
+        msg.className = 'msg err';
+        msg.textContent = error.message || 'Unable to publish changes to Firebase.';
+        console.error('Unable to publish site data to Firebase.', error);
+      } finally {
+        button.disabled = false;
+      }
+    });
+
     document.getElementById('addModelBtn').addEventListener('click', () => {
       editingModelId = null;
       retainedImages = [];
@@ -1636,6 +1709,8 @@
     loadAdminProfileEditor();
     updateAdminUI();
     firebaseReady = loadOfflineCache().then(() => {
+      localModelsForFirebasePublish = getModels();
+      localProfileForFirebasePublish = { ...getAdminProfile() };
       loadAdminProfileEditor();
       updateAdminAvatar();
       renderModels();

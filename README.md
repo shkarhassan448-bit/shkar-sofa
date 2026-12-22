@@ -27,9 +27,14 @@ window.SH_KAR_SOFA_FIREBASE_CONFIG = {
 
 The page loads Firebase SDKs only when this configuration is present. Without
 it (or when Firebase cannot be reached), the site continues with its local
-offline cache. Cloud catalog/profile writes require the owner to sign in with
-Firebase Authentication; create that user, then use its UID in the rules below.
+offline cache. When configured, public visitors receive the catalog and owner
+profile from Firestore; if the public catalog document has not been created,
+the built-in sofa catalog is shown. Cloud catalog/profile writes require the
+owner to sign in with Firebase Authentication; create that user, then use its
+UID in the rules below.
 The configured `ownerEmail` controls which signed-in account sees the editor.
+Use **Publish / Sync to Firebase** in the admin panel to publish the current
+catalog and owner profile to Firestore after making local edits.
 
 Apply rules like these in the Firebase consoles, replacing `OWNER_UID` with
 the owner's Firebase Authentication UID. Public read access is needed for all

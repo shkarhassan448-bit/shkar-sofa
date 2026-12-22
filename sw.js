@@ -1,4 +1,4 @@
-const CACHE_NAME = 'shkar-sofa-v16';
+const CACHE_NAME = 'shkar-sofa-v17';
 const ASSETS = [
   './',
   './index.html',
