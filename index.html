@@ -63,8 +63,10 @@
       border: 1px solid var(--border);
       background: var(--surface-2); color: var(--gold);
       display: grid; place-items: center; cursor: pointer; font-size: 16px;
+      overflow: hidden; padding: 0;
     }
     .icon-btn.active { background: var(--gold); color: #111; }
+    .admin-avatar { width: 100%; height: 100%; object-fit: cover; }
     .tabs {
       display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px;
       direction: rtl; padding: 6px; margin-bottom: 14px;
@@ -107,9 +109,26 @@
       display: none; background: rgba(212,175,55,0.12);
       border: 1px solid var(--border); border-radius: 12px;
       padding: 10px 12px; margin-bottom: 14px;
-      align-items: center; justify-content: space-between; gap: 8px;
+      flex-direction: column; align-items: stretch; gap: 12px;
     }
     .admin-bar.show { display: flex; }
+    .admin-bar-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .admin-profile-editor {
+      padding: 12px; border: 1px solid var(--border); border-radius: 10px;
+      background: rgba(0,0,0,0.18);
+    }
+    .admin-profile-editor h3 { color: var(--gold); font-size: 14px; margin-bottom: 10px; }
+    .admin-profile-avatar-row { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+    .admin-profile-preview {
+      width: 56px; height: 56px; flex: 0 0 56px; border-radius: 50%;
+      display: grid; place-items: center; overflow: hidden;
+      background: var(--surface-2); color: var(--gold); font-size: 20px;
+    }
+    .admin-profile-preview img { width: 100%; height: 100%; object-fit: cover; }
+    .admin-profile-avatar-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    .admin-profile-avatar-actions .btn { min-height: 36px; padding: 8px 10px; font-size: 12px; }
+    .admin-profile-upload { position: relative; overflow: hidden; }
+    .admin-profile-upload input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
     .btn {
       border: none; border-radius: 10px; padding: 10px 14px;
       font-size: 13px; font-weight: 700; cursor: pointer;
@@ -272,8 +291,37 @@
     </div>
 
     <div id="adminBar" class="admin-bar">
-      <button id="addModelBtn" class="btn btn-gold"><i class="fa-solid fa-plus"></i> زیادکردنی مۆدێلی نوێ</button>
-      <button id="logoutBtn" class="btn btn-ghost"><i class="fa-solid fa-right-from-bracket"></i> دەرچوون</button>
+      <div class="admin-bar-actions">
+        <button id="addModelBtn" class="btn btn-gold"><i class="fa-solid fa-plus"></i> زیادکردنی مۆدێلی نوێ</button>
+        <button id="logoutBtn" class="btn btn-ghost"><i class="fa-solid fa-right-from-bracket"></i> دەرچوون</button>
+      </div>
+      <section class="admin-profile-editor" aria-labelledby="adminProfileTitle">
+        <h3 id="adminProfileTitle">پڕۆفایلی بەڕێوەبەر</h3>
+        <form id="adminProfileForm">
+          <div class="admin-profile-avatar-row">
+            <div id="adminProfilePreview" class="admin-profile-preview" aria-label="پێشبینینی وێنەی پڕۆفایل">
+              <i class="fa-solid fa-user"></i>
+            </div>
+            <div class="admin-profile-avatar-actions">
+              <label class="btn btn-ghost admin-profile-upload">
+                <i class="fa-solid fa-camera"></i> بارکردنی وێنە
+                <input type="file" id="adminProfileAvatar" accept="image/*" aria-label="بارکردنی وێنەی پڕۆفایل" />
+              </label>
+              <button type="button" id="removeAdminAvatarBtn" class="btn btn-ghost">سڕینەوەی وێنە</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="adminProfileName">ناو</label>
+            <input type="text" id="adminProfileName" autocomplete="name" />
+          </div>
+          <div class="field">
+            <label for="adminProfileTitle">ناونیشان</label>
+            <input type="text" id="adminProfileTitle" />
+          </div>
+          <div id="adminProfileMsg" class="msg" role="status" aria-live="polite"></div>
+          <button type="submit" class="btn btn-gold" style="width:100%;">پاشەکەوتکردنی پڕۆفایل</button>
+        </form>
+      </section>
     </div>
 
     <div id="modelsGrid" class="grid"></div>
@@ -410,6 +458,7 @@
     const STORAGE_MODELS = 'shkar_sofa_models_v1';
     const STORAGE_ADMIN = 'shkar_sofa_admin_account_v1';
     const STORAGE_SESSION = 'shkar_sofa_admin_session_v1';
+    const STORAGE_ADMIN_PROFILE = 'shkar_sofa_admin_profile_v1';
 
     let currentCat = 'taqlm';
     let authMode = 'login';
@@ -417,6 +466,7 @@
     let editingModelId = null;
     let retainedImages = [];
     let retainedVideos = [];
+    let pendingAdminAvatar;
 
     const defaultModels = [
       { id: '1', name: 'تاقمی چێستەرفیڵدی شاهانە', cat: 'taqlm', size: '٣+٣+١+١', img: 'https://images.unsplash.com/photo-1555041469-a586c61ea9bc?auto=format&fit=crop&w=600&q=80' },
@@ -532,6 +582,66 @@
       localStorage.setItem(STORAGE_MODELS, JSON.stringify(list));
     }
 
+    function getAdminProfile() {
+      const raw = localStorage.getItem(STORAGE_ADMIN_PROFILE);
+      if (!raw) return { name: '', title: '', avatar: '' };
+      try {
+        const profile = JSON.parse(raw);
+        return {
+          name: typeof profile.name === 'string' ? profile.name : '',
+          title: typeof profile.title === 'string' ? profile.title : '',
+          avatar: typeof profile.avatar === 'string' && profile.avatar.startsWith('data:image/') ? profile.avatar : ''
+        };
+      } catch (error) {
+        console.error('Unable to read the saved admin profile.', error);
+        return { name: '', title: '', avatar: '' };
+      }
+    }
+
+    function updateAdminAvatar() {
+      const button = document.getElementById('adminToggleBtn');
+      const avatar = getAdminProfile().avatar;
+      button.replaceChildren();
+      if (avatar) {
+        const image = document.createElement('img');
+        image.className = 'admin-avatar';
+        image.src = avatar;
+        image.alt = 'وێنەی پڕۆفایلی بەڕێوەبەر';
+        button.append(image);
+      } else {
+        const icon = document.createElement('i');
+        icon.className = `fa-solid ${isAdmin ? 'fa-lock-open' : 'fa-lock'}`;
+        button.append(icon);
+      }
+      button.title = isAdmin ? 'دەرچوون لە دۆخی بەڕێوەبەر' : 'چوونەژوورەوەی بەڕێوەبەر';
+      button.setAttribute('aria-label', button.title);
+    }
+
+    function renderAdminProfilePreview(avatar) {
+      const preview = document.getElementById('adminProfilePreview');
+      preview.replaceChildren();
+      if (avatar) {
+        const image = document.createElement('img');
+        image.src = avatar;
+        image.alt = 'پێشبینینی وێنەی پڕۆفایل';
+        preview.append(image);
+      } else {
+        const icon = document.createElement('i');
+        icon.className = 'fa-solid fa-user';
+        preview.append(icon);
+      }
+    }
+
+    function loadAdminProfileEditor() {
+      const profile = getAdminProfile();
+      document.getElementById('adminProfileName').value = profile.name;
+      document.getElementById('adminProfileTitle').value = profile.title;
+      document.getElementById('adminProfileAvatar').value = '';
+      document.getElementById('adminProfileMsg').className = 'msg';
+      pendingAdminAvatar = undefined;
+      renderAdminProfilePreview(profile.avatar);
+    }
+
     function openModal(id) { document.getElementById(id).classList.add('show'); }
     function closeModal(id) { document.getElementById(id).classList.remove('show'); }
 
@@ -559,12 +669,11 @@
       if (isAdmin) {
         bar.classList.add('show');
         btn.classList.add('active');
-        btn.innerHTML = '<i class="fa-solid fa-lock-open"></i>';
       } else {
         bar.classList.remove('show');
         btn.classList.remove('active');
-        btn.innerHTML = '<i class="fa-solid fa-lock"></i>';
       }
+      updateAdminAvatar();
       renderModels();
     }
 
@@ -707,6 +816,63 @@
       updateAdminUI();
     });
 
+    document.getElementById('adminProfileAvatar').addEventListener('change', async (event) => {
+      const input = event.currentTarget;
+      const file = input.files[0];
+      const msg = document.getElementById('adminProfileMsg');
+      if (!file) return;
+      if (!file.type.startsWith('image/')) {
+        msg.className = 'msg err';
+        msg.textContent = 'تکایە فایلێکی وێنە هەڵبژێرە.';
+        input.value = '';
+        return;
+      }
+      if (file.size > 2 * 1024 * 1024) {
+        msg.className = 'msg err';
+        msg.textContent = 'قەبارەی وێنە نابێت لە ٢ مێگابایت زیاتر بێت.';
+        input.value = '';
+        return;
+      }
+      try {
+        pendingAdminAvatar = await readFileAsDataUrl(file);
+        renderAdminProfilePreview(pendingAdminAvatar);
+        msg.className = 'msg';
+      } catch (error) {
+        msg.className = 'msg err';
+        msg.textContent = error.message || 'خوێندنەوەی وێنە سەرکەوتوو نەبوو.';
+      }
+    });
+
+    document.getElementById('removeAdminAvatarBtn').addEventListener('click', () => {
+      pendingAdminAvatar = null;
+      document.getElementById('adminProfileAvatar').value = '';
+      renderAdminProfilePreview('');
+      document.getElementById('adminProfileMsg').className = 'msg';
+    });
+
+    document.getElementById('adminProfileForm').addEventListener('submit', (event) => {
+      event.preventDefault();
+      const msg = document.getElementById('adminProfileMsg');
+      const profile = getAdminProfile();
+      const nextProfile = {
+        name: document.getElementById('adminProfileName').value.trim(),
+        title: document.getElementById('adminProfileTitle').value.trim(),
+        avatar: pendingAdminAvatar === undefined ? profile.avatar : pendingAdminAvatar || ''
+      };
+      try {
+        localStorage.setItem(STORAGE_ADMIN_PROFILE, JSON.stringify(nextProfile));
+        msg.className = 'msg ok';
+        msg.textContent = 'پڕۆفایل پاشەکەوت کرا.';
+        pendingAdminAvatar = undefined;
+        document.getElementById('adminProfileAvatar').value = '';
+        updateAdminAvatar();
+      } catch (error) {
+        msg.className = 'msg err';
+        msg.textContent = 'پاشەکەوتکردنی پڕۆفایل سەرکەوتوو نەبوو. تکایە وێنەیەکی بچووکتر هەڵبژێرە.';
+        console.error('Unable to save the admin profile.', error);
+      }
+    });
+
     document.getElementById('addModelBtn').addEventListener('click', () => {
       editingModelId = null;
       retainedImages = [];
@@ -753,6 +919,7 @@
         isAdmin = true;
         localStorage.setItem(STORAGE_SESSION, 'true');
         closeModal('authModal');
+        loadAdminProfileEditor();
         updateAdminUI();
       } else {
         if (!saved) {
@@ -764,6 +931,7 @@
           isAdmin = true;
           localStorage.setItem(STORAGE_SESSION, 'true');
           closeModal('authModal');
+          loadAdminProfileEditor();
           updateAdminUI();
         } else {
           msg.className = 'msg err';
@@ -921,6 +1089,7 @@
       closeModal('orderModal');
     });
 
+    loadAdminProfileEditor();
     updateAdminUI();
 
     if ('serviceWorker' in navigator) {
