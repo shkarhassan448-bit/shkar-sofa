@@ -1,4 +1,4 @@
-const CACHE_NAME = 'shkar-sofa-v19';
+const CACHE_NAME = 'shkar-sofa-v20';
 const ASSETS = [
   './',
   './index.html',
@@ -28,13 +28,31 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
+  const requestUrl = new URL(event.request.url);
+  const refreshAsset = requestUrl.origin === self.location.origin &&
+    (requestUrl.pathname.endsWith('/') ||
+      /\/(index\.html|firebase-config\.js)$/.test(requestUrl.pathname));
+
+  if (refreshAsset) {
+    event.respondWith(
+      fetch(event.request, { cache: 'no-store' }).then((response) => {
+        if (response.ok) {
+          const copy = response.clone();
+          void caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+        }
+        return response;
+      }).catch(async () => (await caches.match(event.request)) || Response.error())
+    );
+    return;
+  }
+
   event.respondWith(
     caches.match(event.request).then((cached) => {
       return cached || fetch(event.request).then((response) => {
         const copy = response.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+        void caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
         return response;
-      }).catch(() => cached);
+      }).catch(() => cached || Response.error());
     })
   );
 });

@@ -579,6 +579,7 @@
     const STORAGE_ADMIN_PROFILE = 'shkar_sofa_admin_profile_v1';
     const IDB_NAME = 'shkar-sofa-offline-v1';
     const IDB_STORE = 'cache';
+    const FIRESTORE_SAFE_DOCUMENT_BYTES = 900 * 1024;
 
     let currentCat = 'taqlm';
     let authMode = 'login';
@@ -855,16 +856,34 @@
         if (!savedLocally) throw error;
       }
       if (syncCloud && await firebaseReady && firebaseEnabled) {
-        const cloudList = await prepareModelsForCloud(list);
-        await firebaseStore.doc('catalog/public').set({ items: cloudList, updatedAt: firebase.firestore.FieldValue.serverTimestamp() });
-        cachedModels = cloudList;
+        let cloudList = await prepareModelsForCloud(list);
+        let inlineMediaOmitted = false;
+        if (new Blob([JSON.stringify({ items: cloudList })]).size > FIRESTORE_SAFE_DOCUMENT_BYTES) {
+          cloudList = cloudList.map(model => ({
+            ...model,
+            img: typeof model.img === 'string' && model.img.startsWith('data:') ? '' : model.img,
+            images: model.images.filter(url => !url.startsWith('data:')),
+            videos: model.videos.filter(video => !video.url.startsWith('data:'))
+          }));
+          inlineMediaOmitted = true;
+        }
+        await firebaseStore.doc('catalog/public').set({
+          items: cloudList,
+          mediaOmitted: inlineMediaOmitted,
+          updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+        });
+        const locallySavedList = inlineMediaOmitted ? list : cloudList;
+        cachedModels = locallySavedList;
+        if (inlineMediaOmitted) localModelsForFirebasePublish = locallySavedList;
         try {
-          localStorage.setItem(STORAGE_MODELS, JSON.stringify(cloudList));
+          localStorage.setItem(STORAGE_MODELS, JSON.stringify(locallySavedList));
         } catch (error) {
           console.warn('The synchronized catalog could not fit in localStorage.', error);
         }
-        await offlinePut('models', cloudList);
+        await offlinePut('models', locallySavedList);
+        return inlineMediaOmitted;
       }
+      return false;
     }
 
     function getAdminProfile() {
@@ -913,23 +932,35 @@
       }
       updateAdminAvatar();
       if (syncCloud && await firebaseReady && firebaseEnabled) {
+        let cloudAvatar = profile.avatar;
+        let inlineAvatarOmitted = false;
         if (profile.avatar.startsWith('data:')) {
-          profile.avatar = await uploadDataUrlToStorage(profile.avatar, 'profile/avatar');
-          cachedProfile = profile;
-          try {
-            localStorage.setItem(STORAGE_ADMIN_PROFILE, JSON.stringify(profile));
-          } catch (error) {
-            console.warn('The synchronized profile could not fit in localStorage.', error);
+          cloudAvatar = await uploadDataUrlToStorage(profile.avatar, 'profile/avatar');
+          if (cloudAvatar.startsWith('data:') && new Blob([cloudAvatar]).size > FIRESTORE_SAFE_DOCUMENT_BYTES) {
+            cloudAvatar = '';
+            inlineAvatarOmitted = true;
+            localProfileForFirebasePublish = profile;
+          } else {
+            profile.avatar = cloudAvatar;
+            cachedProfile = profile;
+            try {
+              localStorage.setItem(STORAGE_ADMIN_PROFILE, JSON.stringify(profile));
+            } catch (error) {
+              console.warn('The synchronized profile could not fit in localStorage.', error);
+            }
+            await offlinePut('profile', profile);
           }
-          await offlinePut('profile', profile);
         }
         await firebaseStore.doc('site/profile').set({
           name: profile.name,
           title: profile.title,
-          avatar: profile.avatar,
+          avatar: cloudAvatar,
+          avatarOmitted: inlineAvatarOmitted,
           updatedAt: firebase.firestore.FieldValue.serverTimestamp()
         });
+        return inlineAvatarOmitted;
       }
+      return false;
     }
 
     function loadFirebaseScript(src) {
@@ -942,19 +973,30 @@
       });
     }
 
+    function normalizeEmail(email) {
+      return typeof email === 'string' ? email.trim().toLowerCase() : '';
+    }
+
+    function isOwnerEmail(email) {
+      const ownerEmail = normalizeEmail(window.SH_KAR_SOFA_FIREBASE_CONFIG?.ownerEmail);
+      return Boolean(ownerEmail && normalizeEmail(email) === ownerEmail);
+    }
+
     function isFirebaseConfigComplete() {
       const config = window.SH_KAR_SOFA_FIREBASE_CONFIG;
+      const firebaseConfig = config?.firebase;
       const values = [
-        config?.firebase?.apiKey,
-        config?.firebase?.authDomain,
-        config?.firebase?.projectId,
-        config?.firebase?.storageBucket,
-        config?.firebase?.messagingSenderId,
-        config?.firebase?.appId,
+        firebaseConfig?.apiKey,
+        firebaseConfig?.authDomain,
+        firebaseConfig?.projectId,
+        firebaseConfig?.storageBucket,
+        firebaseConfig?.messagingSenderId,
+        firebaseConfig?.appId,
+        firebaseConfig?.measurementId,
         config?.ownerEmail
       ];
       return values.every(value =>
-        typeof value === 'string' && value.trim() && !value.trim().startsWith('YOUR_')
+        typeof value === 'string' && value.trim() && !value.trim().toUpperCase().startsWith('YOUR_')
       );
     }
 
@@ -963,17 +1005,22 @@
       const options = window.SH_KAR_SOFA_FIREBASE_CONFIG.firebase;
       try {
         const version = '10.14.1';
-        for (const service of ['app', 'auth', 'firestore', 'storage']) {
+        for (const service of ['app', 'auth', 'firestore']) {
           await loadFirebaseScript(`https://www.gstatic.com/firebasejs/${version}/firebase-${service}-compat.js`);
         }
         firebaseApp = firebase.initializeApp(options);
         firebaseAuth = firebaseApp.auth();
         firebaseStore = firebaseApp.firestore();
-        firebaseStorage = firebaseApp.storage();
+        try {
+          await loadFirebaseScript(`https://www.gstatic.com/firebasejs/${version}/firebase-storage-compat.js`);
+          firebaseStorage = firebaseApp.storage();
+        } catch (error) {
+          firebaseStorage = null;
+          console.warn('Firebase Storage is unavailable; media will use Firestore-compatible fallback data.', error);
+        }
         firebaseEnabled = true;
-        const ownerEmail = String(window.SH_KAR_SOFA_FIREBASE_CONFIG.ownerEmail || '').toLowerCase();
         firebaseAuth.onAuthStateChanged(user => {
-          isAdmin = Boolean(user && ownerEmail && user.email && user.email.toLowerCase() === ownerEmail);
+          isAdmin = Boolean(user && isOwnerEmail(user.email));
           applyFirebaseFallbacks();
           if (isAdmin) loadAdminProfileEditor();
           updateAdminUI();
@@ -984,8 +1031,10 @@
           firebaseCatalogLoaded = true;
           firebaseCatalogHasData = Array.isArray(items);
           if (firebaseCatalogHasData) {
-            cachedModels = items;
-            void saveModels(items, false).catch(error => console.error('Unable to cache the cloud catalog.', error));
+            cachedModels = data.mediaOmitted && isAdmin && localModelsForFirebasePublish
+              ? localModelsForFirebasePublish
+              : items;
+            void saveModels(cachedModels, false).catch(error => console.error('Unable to cache the cloud catalog.', error));
           } else {
             applyFirebaseFallbacks();
           }
@@ -999,7 +1048,9 @@
             cachedProfile = {
               name: typeof profile.name === 'string' ? profile.name : '',
               title: typeof profile.title === 'string' ? profile.title : '',
-              avatar: typeof profile.avatar === 'string' ? profile.avatar : ''
+              avatar: profile.avatarOmitted && isAdmin && localProfileForFirebasePublish
+                ? localProfileForFirebasePublish.avatar
+                : typeof profile.avatar === 'string' ? profile.avatar : ''
             };
             void saveAdminProfile(cachedProfile, false).catch(error => console.error('Unable to cache the cloud profile.', error));
           } else {
@@ -1025,27 +1076,39 @@
     }
 
     async function uploadMediaFile(file, path, onProgress = () => {}) {
-      if (!firebaseEnabled) {
-        onProgress(100);
-        return await readFileAsDataUrl(file);
+      if (firebaseEnabled && firebaseStorage) {
+        try {
+          const type = mediaFileType(file);
+          const contentType = type.kind === 'video' ? 'video/mp4' : file.type;
+          const task = firebaseStorage.ref(path).put(file, { contentType });
+          await new Promise((resolve, reject) => {
+            task.on('state_changed', snapshot => {
+              onProgress(snapshot.totalBytes ? snapshot.bytesTransferred / snapshot.totalBytes * 100 : 0);
+            }, reject, resolve);
+          });
+          return await task.snapshot.ref.getDownloadURL();
+        } catch (error) {
+          firebaseStorage = null;
+          console.warn('Firebase Storage upload failed; keeping media in the Firestore fallback.', error);
+        }
       }
-      const type = mediaFileType(file);
-      const contentType = type.kind === 'video' ? 'video/mp4' : file.type;
-      const task = firebaseStorage.ref(path).put(file, { contentType });
-      await new Promise((resolve, reject) => {
-        task.on('state_changed', snapshot => {
-          onProgress(snapshot.totalBytes ? snapshot.bytesTransferred / snapshot.totalBytes * 100 : 0);
-        }, reject, resolve);
-      });
-      return task.snapshot.ref.getDownloadURL();
+      onProgress(100);
+      return await readFileAsDataUrl(file);
     }
 
     async function uploadDataUrlToStorage(dataUrl, path) {
       const match = /^data:([^;,]+);base64,/.exec(dataUrl);
       if (!match) throw new Error('The cached media format is not supported.');
-      const task = firebaseStorage.ref(path).putString(dataUrl, 'data_url', { contentType: match[1] });
-      await new Promise((resolve, reject) => task.on('state_changed', () => {}, reject, resolve));
-      return task.snapshot.ref.getDownloadURL();
+      if (!firebaseStorage) return dataUrl;
+      try {
+        const task = firebaseStorage.ref(path).putString(dataUrl, 'data_url', { contentType: match[1] });
+        await new Promise((resolve, reject) => task.on('state_changed', () => {}, reject, resolve));
+        return await task.snapshot.ref.getDownloadURL();
+      } catch (error) {
+        firebaseStorage = null;
+        console.warn('Firebase Storage upload failed; keeping media in the Firestore fallback.', error);
+        return dataUrl;
+      }
     }
 
     async function prepareModelsForCloud(models) {
@@ -1428,11 +1491,13 @@
           title: document.getElementById('adminProfileTitle').value.trim(),
           avatar
         };
-        await saveAdminProfile(nextProfile);
+        const avatarOmitted = await saveAdminProfile(nextProfile);
         msg.className = 'msg ok';
-        msg.textContent = firebaseEnabled
-          ? 'پڕۆفایل پاشەکەوت کرا.'
-          : 'پڕۆفایل تەنها بە شێوەی ناوخۆیی پاشەکەوت کرا؛ هاوکاتکردنی هەور چالاک نییە.';
+        msg.textContent = avatarOmitted
+          ? 'پڕۆفایل هاوکات کرا؛ وێنەی زۆر گەورە تەنها لەسەر ئەم ئامێرە دەمێنێتەوە.'
+          : firebaseEnabled
+            ? 'پڕۆفایل پاشەکەوت کرا.'
+            : 'پڕۆفایل تەنها بە شێوەی ناوخۆیی پاشەکەوت کرا؛ هاوکاتکردنی هەور چالاک نییە.';
         pendingAdminAvatar = undefined;
         document.getElementById('adminProfileAvatar').value = '';
         updateAdminAvatar();
@@ -1453,8 +1518,7 @@
           throw new Error('Firebase ڕێک نەخراوە؛ تکایە سەرەتا کلیلەکان لە Firebase Console وەربگرە و لە firebase-config.js دایبنێ.');
         }
         const user = firebaseAuth && firebaseAuth.currentUser;
-        const ownerEmail = String(window.SH_KAR_SOFA_FIREBASE_CONFIG.ownerEmail || '').toLowerCase();
-        if (!isAdmin || !user || !ownerEmail || !user.email || user.email.toLowerCase() !== ownerEmail) {
+        if (!isAdmin || !user || !isOwnerEmail(user.email)) {
           throw new Error('Sign in with the configured owner account before publishing.');
         }
         const currentProfile = getAdminProfile();
@@ -1462,8 +1526,8 @@
         if (avatar instanceof File) {
           avatar = await uploadMediaFile(avatar, makeStoragePath('profile', avatar));
         }
-        await saveModels(getModels());
-        await saveAdminProfile({
+        const catalogMediaOmitted = await saveModels(getModels());
+        const profileMediaOmitted = await saveAdminProfile({
           name: document.getElementById('adminProfileName').value.trim(),
           title: document.getElementById('adminProfileTitle').value.trim(),
           avatar
@@ -1472,7 +1536,9 @@
         document.getElementById('adminProfileAvatar').value = '';
         renderAdminProfilePreview(avatar);
         msg.className = 'msg ok';
-        msg.textContent = 'Catalog and owner profile published to Firebase.';
+        msg.textContent = catalogMediaOmitted || profileMediaOmitted
+          ? 'Catalog and owner profile published; media too large for Firestore remains available on this device only.'
+          : 'Catalog and owner profile published to Firebase.';
       } catch (error) {
         msg.className = 'msg err';
         msg.textContent = error.message || 'Unable to publish changes to Firebase.';
@@ -1528,8 +1594,7 @@
           } else {
             await firebaseAuth.signInWithEmailAndPassword(email, pw);
           }
-          const ownerEmail = String(window.SH_KAR_SOFA_FIREBASE_CONFIG.ownerEmail || '').toLowerCase();
-          if (!ownerEmail || email !== ownerEmail) {
+          if (!isOwnerEmail(email)) {
             await firebaseAuth.signOut();
             throw new Error('تەنها هەژماری خاوەنەکە دەتوانێت بەڕێوەبەر بێت.');
           }
