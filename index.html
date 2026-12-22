@@ -289,6 +289,7 @@
     .msg { font-size: 12px; margin-bottom: 10px; padding: 8px 10px; border-radius: 8px; display: none; }
     .msg.err { display: block; background: rgba(239,68,68,0.15); color: #fca5a5; }
     .msg.ok { display: block; background: rgba(34,197,94,0.15); color: #86efac; }
+    .msg.notice { display: block; background: rgba(212,175,55,0.15); color: #f5d982; }
     .empty { grid-column: 1 / -1; text-align: center; padding: 30px 10px; color: var(--muted); font-size: 14px; }
   </style>
 </head>
@@ -340,6 +341,7 @@
         <button id="publishFirebaseBtn" class="btn btn-gold" type="button">Publish / Sync to Firebase</button>
         <button id="logoutBtn" class="btn btn-ghost"><i class="fa-solid fa-right-from-bracket"></i> دەرچوون</button>
       </div>
+      <div id="firebaseConfigNotice" class="msg" role="status" aria-live="polite"></div>
       <div id="firebaseSyncMsg" class="msg" role="status" aria-live="polite"></div>
       <section class="admin-profile-editor" aria-labelledby="adminProfileTitle">
         <h3 id="adminProfileTitle">پڕۆفایلی بەڕێوەبەر</h3>
@@ -940,9 +942,25 @@
       });
     }
 
+    function isFirebaseConfigComplete() {
+      const config = window.SH_KAR_SOFA_FIREBASE_CONFIG;
+      const values = [
+        config?.firebase?.apiKey,
+        config?.firebase?.authDomain,
+        config?.firebase?.projectId,
+        config?.firebase?.storageBucket,
+        config?.firebase?.messagingSenderId,
+        config?.firebase?.appId,
+        config?.ownerEmail
+      ];
+      return values.every(value =>
+        typeof value === 'string' && value.trim() && !value.trim().startsWith('YOUR_')
+      );
+    }
+
     async function initializeFirebase() {
-      const options = window.SH_KAR_SOFA_FIREBASE_CONFIG?.firebase;
-      if (!options || !options.apiKey || !options.projectId || !options.appId || !options.storageBucket) return false;
+      if (!isFirebaseConfigComplete()) return false;
+      const options = window.SH_KAR_SOFA_FIREBASE_CONFIG.firebase;
       try {
         const version = '10.14.1';
         for (const service of ['app', 'auth', 'firestore', 'storage']) {
@@ -1124,11 +1142,19 @@
 
     function updateAdminUI() {
       const bar = document.getElementById('adminBar');
+      const configNotice = document.getElementById('firebaseConfigNotice');
       document.getElementById('addModelBtn').hidden = false;
       if (isAdmin) {
         bar.classList.add('show');
       } else {
         bar.classList.remove('show');
+      }
+      if (isFirebaseConfigComplete()) {
+        configNotice.className = 'msg';
+        configNotice.textContent = '';
+      } else {
+        configNotice.className = 'msg notice';
+        configNotice.textContent = 'Firebase هێشتا ڕێک نەخراوە. تکایە کلیلەکانی ڕاستەقینەی Firebase لە Firebase Console وەربگرە و لە firebase-config.js دایبنێ؛ پێش ئەوە هاوکاتکردنی هەور کار ناکات. دەستکاریکردن و پێشبینینی ناوخۆیی بەردەوامە.';
       }
       updateAdminAvatar();
       renderModels();
@@ -1404,7 +1430,9 @@
         };
         await saveAdminProfile(nextProfile);
         msg.className = 'msg ok';
-        msg.textContent = 'پڕۆفایل پاشەکەوت کرا.';
+        msg.textContent = firebaseEnabled
+          ? 'پڕۆفایل پاشەکەوت کرا.'
+          : 'پڕۆفایل تەنها بە شێوەی ناوخۆیی پاشەکەوت کرا؛ هاوکاتکردنی هەور چالاک نییە.';
         pendingAdminAvatar = undefined;
         document.getElementById('adminProfileAvatar').value = '';
         updateAdminAvatar();
@@ -1422,7 +1450,7 @@
       msg.className = 'msg';
       try {
         if (!await firebaseReady || !firebaseEnabled) {
-          throw new Error('Firebase is not configured or available.');
+          throw new Error('Firebase ڕێک نەخراوە؛ تکایە سەرەتا کلیلەکان لە Firebase Console وەربگرە و لە firebase-config.js دایبنێ.');
         }
         const user = firebaseAuth && firebaseAuth.currentUser;
         const ownerEmail = String(window.SH_KAR_SOFA_FIREBASE_CONFIG.ownerEmail || '').toLowerCase();
