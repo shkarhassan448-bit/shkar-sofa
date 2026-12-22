@@ -658,6 +658,20 @@
       })[char]);
     }
 
+    function sanitizeFirestorePayload(value) {
+      if (value === undefined) return null;
+      if (value === null || typeof value !== 'object') return value;
+      if (Array.isArray(value)) return value.map(sanitizeFirestorePayload);
+
+      const prototype = Object.getPrototypeOf(value);
+      if (prototype !== Object.prototype && prototype !== null) return value;
+      return Object.fromEntries(
+        Object.entries(value)
+          .filter(([, child]) => child !== undefined)
+          .map(([key, child]) => [key, sanitizeFirestorePayload(child)])
+      );
+    }
+
     function getItemMedia(item) {
       const images = (Array.isArray(item.images) ? item.images : item.img ? [item.img] : [])
         .filter(src => typeof src === 'string' && src);
@@ -867,11 +881,11 @@
           }));
           inlineMediaOmitted = true;
         }
-        await firebaseStore.doc('catalog/public').set({
+        await firebaseStore.doc('catalog/public').set(sanitizeFirestorePayload({
           items: cloudList,
           mediaOmitted: inlineMediaOmitted,
           updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-        });
+        }));
         const locallySavedList = inlineMediaOmitted ? list : cloudList;
         cachedModels = locallySavedList;
         if (inlineMediaOmitted) localModelsForFirebasePublish = locallySavedList;
@@ -915,6 +929,12 @@
     }
 
     async function saveAdminProfile(profile, syncCloud = true) {
+      profile = {
+        ...profile,
+        name: typeof profile?.name === 'string' ? profile.name : '',
+        title: typeof profile?.title === 'string' ? profile.title : '',
+        avatar: typeof profile?.avatar === 'string' ? profile.avatar : ''
+      };
       cachedProfile = profile;
       let savedLocally = false;
       try {
@@ -951,13 +971,13 @@
             await offlinePut('profile', profile);
           }
         }
-        await firebaseStore.doc('site/profile').set({
+        await firebaseStore.doc('site/profile').set(sanitizeFirestorePayload({
           name: profile.name,
           title: profile.title,
           avatar: cloudAvatar,
           avatarOmitted: inlineAvatarOmitted,
           updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-        });
+        }));
         return inlineAvatarOmitted;
       }
       return false;
