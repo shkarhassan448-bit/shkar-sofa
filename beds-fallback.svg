@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 420" role="img" aria-label="Bed illustration">
+  <rect width="600" height="420" fill="#18181b"/>
+  <path d="M70 315h460v28H70z" fill="#d4af37"/>
+  <path d="M88 194c0-25 20-45 45-45h91c25 0 45 20 45 45v92H88z" fill="#d4af37"/>
+  <path d="M320 204c0-31 25-56 56-56h91c31 0 56 25 56 56v82H320z" fill="#f0d473"/>
+  <path d="M70 278h460v47H70z" fill="#e7dfc5"/>
+  <path d="M94 325h28v57H94zm384 0h28v57h-28z" fill="#a67c00"/>
+  <path d="M104 214h145m89 17h166" stroke="#a67c00" stroke-width="7" stroke-linecap="round"/>
+  <path d="M70 383h460" stroke="#d4af37" stroke-opacity=".35" stroke-width="4"/>
+</svg>

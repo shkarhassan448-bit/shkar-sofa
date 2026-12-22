@@ -149,7 +149,7 @@
     .btn-danger { background: var(--danger); color: #fff; }
     .btn-ghost { background: var(--surface-2); color: var(--text); border: 1px solid rgba(255,255,255,0.1); }
     .btn-wa { background: #16a34a; color: #fff; }
-    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
     .card {
       background: var(--surface); border: 1px solid rgba(255,255,255,0.08);
       border-radius: 14px; overflow: hidden; display: flex; flex-direction: column;
@@ -474,6 +474,43 @@
           <label>قیاسی داواکراو</label>
           <input type="text" id="orderSize" placeholder="قیاسی مەبەست بنووسە" />
         </div>
+        <div id="bedOptions" hidden>
+          <div class="field">
+            <label for="bedSizeSelect">قەبارەی جێگە</label>
+            <select id="bedSizeSelect">
+              <option value="">هەڵبژێرە</option>
+              <option value="180x200">180x200</option>
+              <option value="160x200">160x200</option>
+              <option value="120x200">120x200</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="bedHeadboard">شێوازی سەربانی جێگە</label>
+            <select id="bedHeadboard">
+              <option value="">هەڵبژێرە</option>
+              <option value="چێستەرفیڵدی">چێستەرفیڵدی</option>
+              <option value="مۆدێرن و سادە">مۆدێرن و سادە</option>
+              <option value="هێڵی">هێڵی</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="bedStorage">سندوقی ژێر جێگە</label>
+            <select id="bedStorage">
+              <option value="">هەڵبژێرە</option>
+              <option value="بە سندوقی هەڵگرتن">بە سندوقی هەڵگرتن</option>
+              <option value="بێ سندوق">بێ سندوق</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="bedAddon">زیادەکراو</label>
+            <select id="bedAddon">
+              <option value="">هیچکام / هەڵبژێرە</option>
+              <option value="میزەکانی لای جێگە">میزەکانی لای جێگە</option>
+              <option value="کورسی پێش جێگە">کورسی پێش جێگە</option>
+              <option value="میزەکانی لای جێگە و کورسی">میزەکانی لای جێگە و کورسی</option>
+            </select>
+          </div>
+        </div>
         <button type="submit" class="btn btn-wa" style="width:100%;"><i class="fa-brands fa-whatsapp"></i> ناردنی داواکاری</button>
       </form>
     </div>
@@ -508,16 +545,12 @@
         title: 'سیسەمی چێستەرفیڵدی زێڕین',
         priceNote: 'بۆ نرخ پەیوەندی بکە',
         whatsapp: '9647500219191',
-        images: ['assets/beds/chester-1.jpg'],
-        videos: [
-          {
-            type: 'embed',
-            url: 'https://www.youtube.com/embed/VIDEO_ID',
-            poster: 'assets/beds/chester-poster.jpg'
-          }
-        ]
+        images: ['./beds-fallback.svg'],
+        videos: []
       }
     ];
+
+    let currentOrderCategory = 'taqlm';
 
     function renderMediaGallery(item) {
       const title = escapeHtml(item.title || item.name || '');
@@ -704,7 +737,6 @@
           return;
         }
         grid.innerHTML = beds.map(item => {
-          const message = encodeURIComponent(`سڵاو، دەمەوێت زانیاری لەبارەی ${item.title} و نرخەکەی وەربگرم.`);
           return `
             <div class="card">
               ${renderAdminControls(item, item.isCustom)}
@@ -713,15 +745,23 @@
                 <div class="card-title">${escapeHtml(item.title)}</div>
                 <div class="card-meta">${escapeHtml(item.priceNote)}</div>
                 <div class="card-actions">
-                  <a class="btn btn-wa" target="_blank" rel="noopener" href="https://wa.me/${item.whatsapp}?text=${message}">
-                    <i class="fa-brands fa-whatsapp"></i> پەیوەندی بۆ نرخ
-                  </a>
+                  <button class="btn btn-gold" data-order-name="${escapeHtml(item.title)}" data-order-size="" data-order-category="beds">
+                    <i class="fa-brands fa-whatsapp"></i> داواکردن / نرخ
+                  </button>
                 </div>
               </div>
             </div>
           `;
         }).join('');
         bindAdminButtons(grid);
+        bindImageFallbacks(grid);
+        grid.querySelectorAll('[data-order-name]').forEach(button => {
+          button.addEventListener('click', () => window.openOrder(
+            button.dataset.orderName,
+            button.dataset.orderSize,
+            button.dataset.orderCategory
+          ));
+        });
         return;
       }
       const list = getModels().filter(m => m.cat === currentCat);
@@ -745,8 +785,21 @@
         </div>
       `).join('');
       bindAdminButtons(grid);
+      bindImageFallbacks(grid);
       grid.querySelectorAll('[data-order-name]').forEach(button => {
-        button.addEventListener('click', () => window.openOrder(button.dataset.orderName, button.dataset.orderSize));
+        button.addEventListener('click', () => window.openOrder(
+          button.dataset.orderName,
+          button.dataset.orderSize,
+          currentCat
+        ));
+      });
+    }
+
+    function bindImageFallbacks(container) {
+      container.querySelectorAll('img').forEach(image => {
+        image.addEventListener('error', () => {
+          image.src = './beds-fallback.svg';
+        }, { once: true });
       });
     }
 
@@ -791,9 +844,17 @@
       openModal('addModal');
     };
 
-    window.openOrder = function(name, size) {
+    window.openOrder = function(name, size, category = currentCat) {
+      currentOrderCategory = category;
       document.getElementById('orderModel').value = name;
       document.getElementById('orderSize').value = size;
+      const isBed = category === 'beds';
+      document.getElementById('orderSize').parentElement.hidden = isBed;
+      document.getElementById('bedOptions').hidden = !isBed;
+      document.getElementById('bedSizeSelect').value = ['180x200', '160x200', '120x200'].includes(size) ? size : '';
+      document.getElementById('bedHeadboard').value = '';
+      document.getElementById('bedStorage').value = '';
+      document.getElementById('bedAddon').value = '';
       document.getElementById('orderColor').value = '';
       openModal('orderModal');
     };
@@ -1102,8 +1163,16 @@
       const model = document.getElementById('orderModel').value;
       const fabric = document.getElementById('fabricSelect').value;
       const color = document.getElementById('orderColor').value.trim();
-      const size = document.getElementById('orderSize').value.trim();
-      const text = `سڵاو، داواکاری قەنەفە لە کارگەی قەنەفەی شکار:%0Aمۆدێل: ${encodeURIComponent(model)}%0Aقوماش: ${encodeURIComponent(fabric)}%0Aڕەنگ: ${encodeURIComponent(color)}%0Aقیاس: ${encodeURIComponent(size || 'دیاریکراو نییە')}`;
+      const size = currentOrderCategory === 'beds'
+        ? document.getElementById('bedSizeSelect').value
+        : document.getElementById('orderSize').value.trim();
+      let text = `سڵاو، داواکاری قەنەفە لە کارگەی قەنەفەی شکار:%0Aمۆدێل: ${encodeURIComponent(model)}%0Aقوماش: ${encodeURIComponent(fabric)}%0Aڕەنگ: ${encodeURIComponent(color)}%0Aقیاس: ${encodeURIComponent(size || 'دیاریکراو نییە')}`;
+      if (currentOrderCategory === 'beds') {
+        const headboard = document.getElementById('bedHeadboard').value;
+        const storage = document.getElementById('bedStorage').value;
+        const addon = document.getElementById('bedAddon').value;
+        text += `%0Aشێوازی سەربان: ${encodeURIComponent(headboard || 'دیاریکراو نییە')}%0Aسندوقی هەڵگرتن: ${encodeURIComponent(storage || 'دیاریکراو نییە')}%0Aزیادەکراو: ${encodeURIComponent(addon || 'هیچکام')}`;
+      }
       window.open(`https://wa.me/${WA_NUMBER}?text=${text}`, '_blank');
       closeModal('orderModal');
     });
