@@ -372,6 +372,7 @@
       </section>
     </div>
 
+    <div id="mediaSyncNotice" class="msg" role="status" aria-live="polite"></div>
     <div id="modelsGrid" class="grid"></div>
 
     <div class="footer-card">
@@ -680,6 +681,47 @@
       return { images, videos };
     }
 
+    function hasImageValue(value) {
+      if (typeof value === 'string') return Boolean(value.trim() && value !== '0');
+      return Array.isArray(value) && value.some(hasImageValue);
+    }
+
+    function preserveCachedItemImages(items, fallbackItems) {
+      const fallbackById = new Map(
+        (Array.isArray(fallbackItems) ? fallbackItems : []).map(item => [String(item.id), item])
+      );
+      let preservedCount = 0;
+      const preservedItems = items.map(item => {
+        const fallback = fallbackById.get(String(item.id));
+        if (getItemMedia(item).images.length) return item;
+        if (hasImageValue(item.img)) return { ...item, images: [item.img] };
+        if (!fallback) return item;
+
+        const fallbackMedia = getItemMedia(fallback);
+        if (!fallbackMedia.images.length) return item;
+        preservedCount++;
+        return {
+          ...item,
+          images: Array.isArray(fallback.images) && hasImageValue(fallback.images)
+            ? fallback.images
+            : fallbackMedia.images,
+          ...(hasImageValue(fallback.img) ? { img: fallback.img } : {})
+        };
+      });
+      return { items: preservedItems, preservedCount };
+    }
+
+    function preserveCachedAvatar(profile, fallbackProfile) {
+      if (hasImageValue(profile.avatar) || !hasImageValue(fallbackProfile?.avatar)) return profile;
+      return { ...profile, avatar: fallbackProfile.avatar };
+    }
+
+    function showMediaSyncNotice(message) {
+      const notice = document.getElementById('mediaSyncNotice');
+      notice.className = message ? 'msg notice' : 'msg';
+      notice.textContent = message || '';
+    }
+
     function renderCardCover(item, index) {
       const media = getItemMedia(item);
       const title = item.title || item.name || '';
@@ -831,9 +873,13 @@
     async function loadOfflineCache() {
       try {
         const models = await offlineGet('models');
-        if (Array.isArray(models)) cachedModels = models;
+        if (Array.isArray(models)) {
+          cachedModels = preserveCachedItemImages(models, getModels()).items;
+        }
         const profile = await offlineGet('profile');
-        if (profile && typeof profile === 'object') cachedProfile = profile;
+        if (profile && typeof profile === 'object') {
+          cachedProfile = preserveCachedAvatar(profile, getAdminProfile());
+        }
       } catch (error) {
         console.warn('Unable to load the IndexedDB offline cache.', error);
       }
@@ -870,22 +916,54 @@
         if (!savedLocally) throw error;
       }
       if (syncCloud && await firebaseReady && firebaseEnabled) {
+        const catalogRef = firebaseStore.doc('catalog/public');
+        const existingSnapshot = await catalogRef.get();
+        const existingItems = existingSnapshot.exists && Array.isArray(existingSnapshot.data()?.items)
+          ? existingSnapshot.data().items
+          : [];
         let cloudList = await prepareModelsForCloud(list);
         let inlineMediaOmitted = false;
         if (new Blob([JSON.stringify({ items: cloudList })]).size > FIRESTORE_SAFE_DOCUMENT_BYTES) {
-          cloudList = cloudList.map(model => ({
-            ...model,
-            img: typeof model.img === 'string' && model.img.startsWith('data:') ? '' : model.img,
-            images: model.images.filter(url => !url.startsWith('data:')),
-            videos: model.videos.filter(video => !video.url.startsWith('data:'))
-          }));
-          inlineMediaOmitted = true;
+          const existingById = new Map(existingItems.map(model => [String(model.id), model]));
+          cloudList = cloudList.map(model => {
+            const existing = existingById.get(String(model.id));
+            const hasInlineImage = (Array.isArray(model.images) && model.images.some(url => url.startsWith('data:')))
+              || (typeof model.img === 'string' && model.img.startsWith('data:'));
+            let safeModel = { ...model };
+            if (hasInlineImage) {
+              const existingImages = existing ? getItemMedia(existing).images : [];
+              if (existingImages.length) {
+                const newImageUrls = (Array.isArray(model.images) ? model.images : [])
+                  .filter(url => typeof url === 'string' && !url.startsWith('data:'));
+                safeModel.images = [...new Set([...existingImages, ...newImageUrls])];
+                if (hasImageValue(existing.img)) safeModel.img = existing.img;
+                else if (typeof safeModel.img === 'string' && safeModel.img.startsWith('data:')) delete safeModel.img;
+              } else {
+                safeModel.images = (Array.isArray(model.images) ? model.images : [])
+                  .filter(url => typeof url === 'string' && !url.startsWith('data:'));
+                if (typeof safeModel.img === 'string' && safeModel.img.startsWith('data:')) delete safeModel.img;
+              }
+              inlineMediaOmitted = true;
+            }
+            if (Array.isArray(model.videos) && model.videos.some(video =>
+              video && typeof video.url === 'string' && video.url.startsWith('data:')
+            )) {
+              inlineMediaOmitted = true;
+            }
+            safeModel.videos = (Array.isArray(model.videos) ? model.videos : [])
+              .filter(video => video && typeof video.url === 'string' && !video.url.startsWith('data:'));
+            return safeModel;
+          });
         }
-        await firebaseStore.doc('catalog/public').set(sanitizeFirestorePayload({
+        await catalogRef.set(sanitizeFirestorePayload({
           items: cloudList,
           mediaOmitted: inlineMediaOmitted,
           updatedAt: firebase.firestore.FieldValue.serverTimestamp()
         }));
+        if (inlineMediaOmitted) {
+          showMediaSyncNotice('Some images exceed Firestore limits. Existing cloud images were kept; new large images remain in the local cache.');
+          console.warn('Catalog media exceeded Firestore limits; existing cloud images were preserved where available and local media remains cached.');
+        }
         const locallySavedList = inlineMediaOmitted ? list : cloudList;
         cachedModels = locallySavedList;
         if (inlineMediaOmitted) localModelsForFirebasePublish = locallySavedList;
@@ -919,22 +997,29 @@
 
     function applyFirebaseFallbacks() {
       if (firebaseCatalogLoaded && !firebaseCatalogHasData) {
-        cachedModels = isAdmin ? localModelsForFirebasePublish : defaultModels;
+        cachedModels = isAdmin && localModelsForFirebasePublish
+          ? localModelsForFirebasePublish
+          : cachedModels || getModels() || defaultModels;
       }
       if (firebaseProfileLoaded && !firebaseProfileHasData) {
-        cachedProfile = isAdmin
-          ? localProfileForFirebasePublish
-          : { name: '', title: '', avatar: '' };
+        cachedProfile = preserveCachedAvatar(
+          isAdmin && localProfileForFirebasePublish
+            ? localProfileForFirebasePublish
+            : cachedProfile || getAdminProfile(),
+          cachedProfile || getAdminProfile()
+        );
       }
     }
 
     async function saveAdminProfile(profile, syncCloud = true) {
+      const previousProfile = getAdminProfile();
       profile = {
         ...profile,
         name: typeof profile?.name === 'string' ? profile.name : '',
         title: typeof profile?.title === 'string' ? profile.title : '',
         avatar: typeof profile?.avatar === 'string' ? profile.avatar : ''
       };
+      profile = preserveCachedAvatar(profile, previousProfile);
       cachedProfile = profile;
       let savedLocally = false;
       try {
@@ -952,12 +1037,19 @@
       }
       updateAdminAvatar();
       if (syncCloud && await firebaseReady && firebaseEnabled) {
+        const profileRef = firebaseStore.doc('site/profile');
+        const existingSnapshot = await profileRef.get();
+        const existingProfile = existingSnapshot.exists ? existingSnapshot.data() : null;
         let cloudAvatar = profile.avatar;
         let inlineAvatarOmitted = false;
         if (profile.avatar.startsWith('data:')) {
           cloudAvatar = await uploadDataUrlToStorage(profile.avatar, 'profile/avatar');
           if (cloudAvatar.startsWith('data:') && new Blob([cloudAvatar]).size > FIRESTORE_SAFE_DOCUMENT_BYTES) {
-            cloudAvatar = '';
+            cloudAvatar = hasImageValue(existingProfile?.avatar)
+              ? existingProfile.avatar
+              : hasImageValue(previousProfile.avatar) && !previousProfile.avatar.startsWith('data:')
+                ? previousProfile.avatar
+                : '';
             inlineAvatarOmitted = true;
             localProfileForFirebasePublish = profile;
           } else {
@@ -971,13 +1063,24 @@
             await offlinePut('profile', profile);
           }
         }
-        await firebaseStore.doc('site/profile').set(sanitizeFirestorePayload({
+        if (!hasImageValue(cloudAvatar)) {
+          cloudAvatar = hasImageValue(existingProfile?.avatar)
+            ? existingProfile.avatar
+            : hasImageValue(previousProfile.avatar) && !previousProfile.avatar.startsWith('data:')
+              ? previousProfile.avatar
+              : '';
+        }
+        await profileRef.set(sanitizeFirestorePayload({
           name: profile.name,
           title: profile.title,
           avatar: cloudAvatar,
           avatarOmitted: inlineAvatarOmitted,
           updatedAt: firebase.firestore.FieldValue.serverTimestamp()
         }));
+        if (inlineAvatarOmitted) {
+          showMediaSyncNotice('The new profile image exceeds Firestore limits. The previous cloud/cached avatar was kept, and the new image remains in the local cache.');
+          console.warn('Profile avatar exceeded Firestore limits; the previous cloud/cached avatar was preserved.');
+        }
         return inlineAvatarOmitted;
       }
       return false;
@@ -1051,9 +1154,21 @@
           firebaseCatalogLoaded = true;
           firebaseCatalogHasData = Array.isArray(items);
           if (firebaseCatalogHasData) {
-            cachedModels = data.mediaOmitted && isAdmin && localModelsForFirebasePublish
+            let preferredItems = data.mediaOmitted && isAdmin && localModelsForFirebasePublish
               ? localModelsForFirebasePublish
               : items;
+            const fallback = cachedModels || getModels();
+            if (!preferredItems.length && fallback.length) {
+              preferredItems = fallback;
+              showMediaSyncNotice('The cloud catalog is empty. Cached items and images were kept on this device.');
+              console.warn('Firestore returned an empty catalog; the non-empty local catalog was preserved.');
+            }
+            const merged = preserveCachedItemImages(preferredItems, fallback);
+            cachedModels = merged.items;
+            if (merged.preservedCount) {
+              showMediaSyncNotice('Cloud data omitted images for some items. Cached images were kept and cards were not cleared.');
+              console.warn(`Firestore catalog omitted images for ${merged.preservedCount} item(s); local/cached images were preserved.`);
+            }
             void saveModels(cachedModels, false).catch(error => console.error('Unable to cache the cloud catalog.', error));
           } else {
             applyFirebaseFallbacks();
@@ -1065,13 +1180,18 @@
           firebaseProfileHasData = snapshot.exists;
           if (snapshot.exists) {
             const profile = snapshot.data();
-            cachedProfile = {
+            const fallbackProfile = cachedProfile || getAdminProfile();
+            cachedProfile = preserveCachedAvatar({
               name: typeof profile.name === 'string' ? profile.name : '',
               title: typeof profile.title === 'string' ? profile.title : '',
               avatar: profile.avatarOmitted && isAdmin && localProfileForFirebasePublish
                 ? localProfileForFirebasePublish.avatar
                 : typeof profile.avatar === 'string' ? profile.avatar : ''
-            };
+            }, fallbackProfile);
+            if (cachedProfile.avatar !== profile.avatar && hasImageValue(cachedProfile.avatar)) {
+              showMediaSyncNotice('Cloud profile data omitted the avatar. The cached avatar was kept.');
+              console.warn('Firestore profile omitted its avatar; the local/cached avatar was preserved.');
+            }
             void saveAdminProfile(cachedProfile, false).catch(error => console.error('Unable to cache the cloud profile.', error));
           } else {
             applyFirebaseFallbacks();
@@ -1520,6 +1640,7 @@
             : 'پڕۆفایل تەنها بە شێوەی ناوخۆیی پاشەکەوت کرا؛ هاوکاتکردنی هەور چالاک نییە.';
         pendingAdminAvatar = undefined;
         document.getElementById('adminProfileAvatar').value = '';
+        renderAdminProfilePreview(getAdminProfile().avatar);
         updateAdminAvatar();
       } catch (error) {
         msg.className = 'msg err';
@@ -1554,7 +1675,7 @@
         });
         pendingAdminAvatar = undefined;
         document.getElementById('adminProfileAvatar').value = '';
-        renderAdminProfilePreview(avatar);
+        renderAdminProfilePreview(getAdminProfile().avatar);
         msg.className = 'msg ok';
         msg.textContent = catalogMediaOmitted || profileMediaOmitted
           ? 'Catalog and owner profile published; media too large for Firestore remains available on this device only.'
