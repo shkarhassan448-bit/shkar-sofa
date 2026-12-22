@@ -66,7 +66,10 @@
       overflow: hidden; padding: 0;
     }
     .icon-btn.active { background: var(--gold); color: #111; }
-    .admin-avatar { width: 100%; height: 100%; object-fit: cover; }
+    .admin-avatar {
+      width: 100%; height: 100%; object-fit: cover; object-position: top center;
+      border: 1.5px solid var(--gold); image-rendering: auto;
+    }
     .owner-profile-modal { max-width: 380px; text-align: center; }
     .owner-profile-modal .modal-header { text-align: right; }
     .owner-profile-photo {
@@ -135,7 +138,10 @@
       display: grid; place-items: center; overflow: hidden;
       background: var(--surface-2); color: var(--gold); font-size: 20px;
     }
-    .admin-profile-preview img { width: 100%; height: 100%; object-fit: cover; }
+    .admin-profile-preview img {
+      width: 100%; height: 100%; object-fit: cover; object-position: top center;
+      border: 1.5px solid var(--gold); image-rendering: auto;
+    }
     .admin-profile-avatar-actions { display: flex; flex-wrap: wrap; gap: 8px; }
     .admin-profile-avatar-actions .btn { min-height: 36px; padding: 8px 10px; font-size: 12px; }
     .admin-profile-upload { position: relative; overflow: hidden; }
@@ -155,7 +161,11 @@
       border-radius: 14px; overflow: hidden; display: flex; flex-direction: column;
       position: relative;
     }
-    .card img { width: 100%; height: 140px; object-fit: cover; background: #27272a; }
+    .card img {
+      width: 100%; aspect-ratio: 4 / 3; object-fit: cover; height: auto;
+      border-radius: 12px; filter: contrast(1.04) brightness(1.02);
+      display: block; background: #27272a;
+    }
     .media-gallery { display: grid; gap: 8px; padding: 8px 8px 0; }
     .media-gallery img { border-radius: 8px; }
     .media-gallery video { width: 100%; aspect-ratio: 16 / 9; background: #27272a; }
@@ -445,7 +455,7 @@
   </div>
 
   <!-- Order Modal -->
-  <div id="orderModal" class="modal-backdrop">
+  <div id="orderModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-hidden="true">
     <div class="modal">
       <div class="modal-header">
         <h2>داواکردن بە واتسئاپ</h2>
@@ -459,11 +469,11 @@
         <div class="field">
           <label>جۆری قوماش</label>
           <select id="fabricSelect" name="fabric">
-            <option value="قوماشی کەتان" selected>قوماشی کەتان</option>
-            <option value="قوماشی قەیفە">قوماشی قەیفە</option>
-            <option value="قوماشی شاموا">قوماشی شاموا</option>
-            <option value="جڵدی نەرم">جڵدی نەرم</option>
-            <option value="جڵدی ڕەق">جڵدی ڕەق</option>
+            <option value="کەتانی ئەسڵی" selected>کەتانی ئەسڵی</option>
+            <option value="مخملی نەرم">مخملی نەرم</option>
+            <option value="بوکلێ">بوکلێ</option>
+            <option value="چەرمی دەستکرد">چەرمی دەستکرد</option>
+            <option value="تێکەڵی دژەپەڵە">تێکەڵی دژەپەڵە</option>
           </select>
         </div>
         <div class="field">
@@ -688,8 +698,17 @@
       renderAdminProfilePreview(profile.avatar);
     }
 
-    function openModal(id) { document.getElementById(id).classList.add('show'); }
-    function closeModal(id) { document.getElementById(id).classList.remove('show'); }
+    function openModal(id) {
+      const modal = document.getElementById(id);
+      modal.classList.add('show');
+      modal.setAttribute('aria-hidden', 'false');
+    }
+
+    function closeModal(id) {
+      const modal = document.getElementById(id);
+      modal.classList.remove('show');
+      modal.setAttribute('aria-hidden', 'true');
+    }
 
     function renderAdminControls(item, canDelete = true) {
       if (!isAdmin) return '';
