@@ -237,6 +237,7 @@
       padding: 16px; z-index: 100;
     }
     .modal-backdrop.show { display: flex; }
+    #mediaLightbox { padding: 2vh 2vw; }
     .modal {
       width: 100%; max-width: 420px; background: var(--surface);
       border: 1px solid var(--border); border-radius: 18px; padding: 18px;
@@ -247,19 +248,26 @@
       margin-bottom: 14px;
     }
     .modal-header h2 { font-size: 16px; color: var(--gold); }
-    .media-lightbox { max-width: 620px; padding: 14px; overflow: hidden; }
-    .media-lightbox .modal-header { margin-bottom: 10px; }
-    .lightbox-count { margin-inline-start: auto; margin-inline-end: 10px; color: var(--muted); font-size: 12px; }
+    .media-lightbox {
+      display: flex; flex-direction: column; width: 96vw; max-width: 1000px;
+      height: 90dvh; max-height: 90dvh; padding: 10px; overflow: hidden;
+    }
+    .media-lightbox .modal-header { flex: 0 0 auto; gap: 8px; margin-bottom: 8px; }
+    .media-lightbox .modal-header h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .lightbox-count { direction: ltr; unicode-bidi: isolate; flex: 0 0 auto; margin-inline-start: auto; color: var(--muted); font-size: 12px; }
+    .lightbox-zoom { flex: 0 0 auto; min-width: 76px; min-height: 40px; padding: 6px 8px; gap: 5px; font-size: 12px; }
     .lightbox-stage {
-      position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 4 / 3;
+      position: relative; display: grid; place-items: center; flex: 1 1 auto; min-height: 0; width: 100%;
       overflow: hidden; border-radius: 12px; background: #09090b; touch-action: pan-y;
     }
+    .lightbox-stage.can-zoom { touch-action: none; }
     .lightbox-stage img, .lightbox-stage video, .lightbox-stage iframe {
       position: absolute; inset: 0; display: block; width: 100%; height: 100%;
       border: 0; object-fit: contain;
     }
+    .lightbox-stage img { user-select: none; -webkit-user-drag: none; }
     .lightbox-empty { color: var(--muted); font-size: 13px; padding: 16px; text-align: center; }
-    .lightbox-navigation { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 10px; }
+    .lightbox-navigation { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 8px; }
     .lightbox-navigation[hidden] { display: none; }
     .lightbox-navigation .btn { min-width: 90px; }
     .field { margin-bottom: 12px; }
@@ -411,7 +419,10 @@
     <section class="modal media-lightbox" role="dialog" aria-modal="true" aria-labelledby="lightboxTitle">
       <div class="modal-header">
         <h2 id="lightboxTitle"></h2>
-        <span id="lightboxCount" class="lightbox-count" aria-live="polite"></span>
+        <span id="lightboxCount" class="lightbox-count" dir="ltr" aria-live="polite"></span>
+        <button id="lightboxZoom" class="icon-btn lightbox-zoom" type="button" aria-label="زوومکردن" title="زوومکردن">
+          <i class="fa-solid fa-magnifying-glass-plus" aria-hidden="true"></i><span>زووم</span>
+        </button>
         <button id="lightboxClose" class="icon-btn" type="button" aria-label="داخستن"><i class="fa-solid fa-xmark"></i></button>
       </div>
       <div id="lightboxStage" class="lightbox-stage"></div>
@@ -592,6 +603,14 @@
     let activeGalleryItems = [];
     let activeGalleryIndex = 0;
     let galleryReturnFocus = null;
+    let galleryPreviousBodyOverflow = null;
+    let galleryPreviousHtmlOverflow = null;
+    let galleryPointers = new Map();
+    let galleryGesture = null;
+    let galleryZoomScale = 1;
+    let galleryPanX = 0;
+    let galleryPanY = 0;
+    let galleryLastTap = null;
     let cachedModels = null;
     let cachedProfile = null;
     let localModelsForFirebasePublish = null;
@@ -722,9 +741,87 @@
         ? `${activeGalleryIndex + 1} / ${count}`
         : '0 / 0';
       document.getElementById('lightboxNavigation').hidden = count < 2;
+      resetLightboxZoom();
       stage.innerHTML = count
         ? renderLightboxItem(activeGalleryItems[activeGalleryIndex])
         : '<p class="lightbox-empty">هیچ میدیایەک تۆمار نەکراوە.</p>';
+      stage.classList.toggle('can-zoom', count > 0 && activeGalleryItems[activeGalleryIndex].kind === 'image');
+      document.getElementById('lightboxZoom').hidden =
+        !count || activeGalleryItems[activeGalleryIndex].kind !== 'image';
+      const image = stage.querySelector('img');
+      if (image) {
+        image.addEventListener('error', () => {
+          if (!image.dataset.fallbackApplied) {
+            image.dataset.fallbackApplied = 'true';
+            image.src = './beds-fallback.svg';
+          }
+        }, { once: true });
+      }
+    }
+
+    function updateLightboxZoomButton() {
+      const button = document.getElementById('lightboxZoom');
+      const zoomed = galleryZoomScale > 1;
+      button.innerHTML = zoomed
+        ? '<i class="fa-solid fa-magnifying-glass-minus" aria-hidden="true"></i><span>ڕێکخستنەوە</span>'
+        : '<i class="fa-solid fa-magnifying-glass-plus" aria-hidden="true"></i><span>زووم</span>';
+      button.setAttribute('aria-label', zoomed ? 'ڕێکخستنەوەی وێنە' : 'زوومکردن');
+      button.title = zoomed ? 'ڕێکخستنەوەی وێنە' : 'زوومکردن';
+    }
+
+    function clampLightboxPan() {
+      const stage = document.getElementById('lightboxStage');
+      const image = stage.querySelector('img');
+      let imageWidth = stage.clientWidth;
+      let imageHeight = stage.clientHeight;
+      if (image && image.naturalWidth && image.naturalHeight) {
+        const fit = Math.min(stage.clientWidth / image.naturalWidth, stage.clientHeight / image.naturalHeight);
+        imageWidth = image.naturalWidth * fit;
+        imageHeight = image.naturalHeight * fit;
+      }
+      const maxX = imageWidth * (galleryZoomScale - 1) / 2;
+      const maxY = imageHeight * (galleryZoomScale - 1) / 2;
+      galleryPanX = Math.max(-maxX, Math.min(maxX, galleryPanX));
+      galleryPanY = Math.max(-maxY, Math.min(maxY, galleryPanY));
+    }
+
+    function renderLightboxZoom() {
+      const image = document.querySelector('#lightboxStage img');
+      if (image) image.style.transform = `translate3d(${galleryPanX}px, ${galleryPanY}px, 0) scale(${galleryZoomScale})`;
+      updateLightboxZoomButton();
+    }
+
+    function resetLightboxZoom() {
+      galleryZoomScale = 1;
+      galleryPanX = 0;
+      galleryPanY = 0;
+      galleryPointers.clear();
+      galleryGesture = null;
+      galleryLastTap = null;
+      renderLightboxZoom();
+    }
+
+    function setLightboxZoom(scale, pointX, pointY) {
+      const stage = document.getElementById('lightboxStage');
+      const nextScale = Math.max(1, Math.min(4, scale));
+      if (nextScale === 1) {
+        galleryPanX = 0;
+        galleryPanY = 0;
+      } else if (pointX !== undefined && pointY !== undefined) {
+        const ratio = nextScale / galleryZoomScale;
+        const centerX = stage.clientWidth / 2;
+        const centerY = stage.clientHeight / 2;
+        galleryPanX = pointX - centerX - (pointX - centerX - galleryPanX) * ratio;
+        galleryPanY = pointY - centerY - (pointY - centerY - galleryPanY) * ratio;
+      }
+      galleryZoomScale = nextScale;
+      clampLightboxPan();
+      renderLightboxZoom();
+    }
+
+    function toggleLightboxZoom(pointX, pointY) {
+      galleryLastTap = null;
+      setLightboxZoom(galleryZoomScale > 1 ? 1 : 2.5, pointX, pointY);
     }
 
     function openMediaLightbox(item) {
@@ -734,10 +831,17 @@
         ...media.images.map(url => ({ kind: 'image', url, title: item.title || item.name || '' })),
         ...media.videos.map(video => ({ kind: 'video', video, title: item.title || item.name || '' }))
       ];
+      if (!activeGalleryItems.length) {
+        activeGalleryItems.push({ kind: 'image', url: './beds-fallback.svg', title: item.title || item.name || '' });
+      }
       activeGalleryIndex = 0;
       galleryReturnFocus = document.activeElement;
       document.getElementById('lightboxTitle').textContent = item.title || item.name || '';
       updateLightboxItem();
+      galleryPreviousBodyOverflow = document.body.style.overflow;
+      galleryPreviousHtmlOverflow = document.documentElement.style.overflow;
+      document.body.style.overflow = 'hidden';
+      document.documentElement.style.overflow = 'hidden';
       openModal('mediaLightbox');
       document.getElementById('lightboxClose').focus();
     }
@@ -1201,6 +1305,13 @@
       if (id === 'mediaLightbox') {
         document.getElementById('lightboxStage').replaceChildren();
         activeGalleryItems = [];
+        resetLightboxZoom();
+        if (galleryPreviousBodyOverflow !== null) {
+          document.body.style.overflow = galleryPreviousBodyOverflow;
+          document.documentElement.style.overflow = galleryPreviousHtmlOverflow;
+          galleryPreviousBodyOverflow = null;
+          galleryPreviousHtmlOverflow = null;
+        }
         if (galleryReturnFocus && galleryReturnFocus.isConnected) galleryReturnFocus.focus();
         galleryReturnFocus = null;
       }
@@ -1424,22 +1535,124 @@
 
     const mediaLightbox = document.getElementById('mediaLightbox');
     const lightboxStage = document.getElementById('lightboxStage');
-    let galleryTouchStartX = null;
     document.getElementById('lightboxClose').addEventListener('click', () => closeModal('mediaLightbox'));
     document.getElementById('lightboxPrevious').addEventListener('click', () => changeGallerySlide(-1));
     document.getElementById('lightboxNext').addEventListener('click', () => changeGallerySlide(1));
+    document.getElementById('lightboxZoom').addEventListener('click', () => {
+      toggleLightboxZoom(lightboxStage.clientWidth / 2, lightboxStage.clientHeight / 2);
+    });
     mediaLightbox.addEventListener('click', event => {
       if (event.target === mediaLightbox) closeModal('mediaLightbox');
     });
-    lightboxStage.addEventListener('touchstart', event => {
-      galleryTouchStartX = event.changedTouches[0].clientX;
-    }, { passive: true });
-    lightboxStage.addEventListener('touchend', event => {
-      if (galleryTouchStartX === null) return;
-      const distance = event.changedTouches[0].clientX - galleryTouchStartX;
-      galleryTouchStartX = null;
-      if (Math.abs(distance) >= 45) changeGallerySlide(distance < 0 ? 1 : -1);
-    }, { passive: true });
+    lightboxStage.addEventListener('pointerdown', event => {
+      if (!activeGalleryItems[activeGalleryIndex] || activeGalleryItems[activeGalleryIndex].kind !== 'image') return;
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
+      const bounds = lightboxStage.getBoundingClientRect();
+      const pointer = { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
+      galleryPointers.set(event.pointerId, pointer);
+      lightboxStage.setPointerCapture(event.pointerId);
+      if (galleryPointers.size === 1) {
+        galleryGesture = {
+          kind: galleryZoomScale > 1 ? 'pan' : 'swipe',
+          startX: pointer.x,
+          startY: pointer.y,
+          startPanX: galleryPanX,
+          startPanY: galleryPanY,
+          moved: false
+        };
+      } else if (galleryPointers.size === 2) {
+        const [first, second] = Array.from(galleryPointers.values());
+        galleryGesture = {
+          kind: 'pinch',
+          startScale: galleryZoomScale,
+          startPanX: galleryPanX,
+          startPanY: galleryPanY,
+          startDistance: Math.hypot(second.x - first.x, second.y - first.y),
+          startCenterX: (first.x + second.x) / 2,
+          startCenterY: (first.y + second.y) / 2
+        };
+      }
+    });
+    lightboxStage.addEventListener('pointermove', event => {
+      if (!galleryPointers.has(event.pointerId) || !galleryGesture) return;
+      const bounds = lightboxStage.getBoundingClientRect();
+      const pointer = { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
+      galleryPointers.set(event.pointerId, pointer);
+
+      if (galleryGesture.kind === 'pinch' && galleryPointers.size >= 2) {
+        const [first, second] = Array.from(galleryPointers.values());
+        const distance = Math.hypot(second.x - first.x, second.y - first.y);
+        const centerX = (first.x + second.x) / 2;
+        const centerY = (first.y + second.y) / 2;
+        const scale = Math.max(1, Math.min(4,
+          galleryGesture.startScale * distance / Math.max(galleryGesture.startDistance, 1)));
+        const ratio = scale / galleryGesture.startScale;
+        galleryZoomScale = scale;
+        galleryPanX = centerX - lightboxStage.clientWidth / 2 -
+          (galleryGesture.startCenterX - lightboxStage.clientWidth / 2 - galleryGesture.startPanX) * ratio;
+        galleryPanY = centerY - lightboxStage.clientHeight / 2 -
+          (galleryGesture.startCenterY - lightboxStage.clientHeight / 2 - galleryGesture.startPanY) * ratio;
+        clampLightboxPan();
+        renderLightboxZoom();
+      } else if (galleryPointers.size === 1 && galleryGesture.kind === 'pan') {
+        galleryGesture.moved = true;
+        galleryLastTap = null;
+        galleryPanX = galleryGesture.startPanX + pointer.x - galleryGesture.startX;
+        galleryPanY = galleryGesture.startPanY + pointer.y - galleryGesture.startY;
+        clampLightboxPan();
+        renderLightboxZoom();
+      } else if (galleryPointers.size === 1 && galleryGesture.kind === 'swipe') {
+        if (Math.hypot(pointer.x - galleryGesture.startX, pointer.y - galleryGesture.startY) > 10) {
+          galleryGesture.moved = true;
+          galleryLastTap = null;
+        }
+      }
+    });
+    lightboxStage.addEventListener('pointerup', event => {
+      if (!galleryPointers.has(event.pointerId) || !galleryGesture) return;
+      const gesture = galleryGesture;
+      const bounds = lightboxStage.getBoundingClientRect();
+      const pointer = { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
+      galleryPointers.delete(event.pointerId);
+
+      if (galleryPointers.size) {
+        const [remaining] = galleryPointers.values();
+        galleryGesture = {
+          kind: gesture.kind === 'pinch' ? 'pinch' : 'pan',
+          startX: remaining.x,
+          startY: remaining.y,
+          startPanX: galleryPanX,
+          startPanY: galleryPanY,
+          moved: false
+        };
+        return;
+      }
+
+      galleryGesture = null;
+      const distanceX = pointer.x - gesture.startX;
+      const distanceY = pointer.y - gesture.startY;
+      if (gesture.kind === 'swipe' && galleryZoomScale === 1 &&
+          Math.abs(distanceX) >= 45 && Math.abs(distanceX) > Math.abs(distanceY)) {
+        galleryLastTap = null;
+        changeGallerySlide(distanceX < 0 ? 1 : -1);
+        return;
+      }
+      if (Math.hypot(distanceX, distanceY) > 10) return;
+      if (gesture.kind === 'pinch') return;
+
+      const now = Date.now();
+      if (galleryLastTap && now - galleryLastTap.time < 300 &&
+          Math.hypot(pointer.x - galleryLastTap.x, pointer.y - galleryLastTap.y) < 32) {
+        galleryLastTap = null;
+        toggleLightboxZoom(pointer.x, pointer.y);
+      } else {
+        galleryLastTap = { time: now, x: pointer.x, y: pointer.y };
+      }
+    });
+    lightboxStage.addEventListener('pointercancel', () => {
+      galleryPointers.clear();
+      galleryGesture = null;
+    });
 
     document.addEventListener('keydown', (event) => {
       if (mediaLightbox.classList.contains('show')) {
