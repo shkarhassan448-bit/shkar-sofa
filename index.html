@@ -591,6 +591,7 @@
     const IDB_NAME = 'shkar-sofa-offline-v1';
     const IDB_STORE = 'cache';
     const FIRESTORE_SAFE_DOCUMENT_BYTES = 900 * 1024;
+    const FIRESTORE_MEDIA_CHUNK_CHARS = 256 * 1024;
 
     let currentCat = 'taqlm';
     let authMode = 'login';
@@ -626,6 +627,8 @@
     let firebaseEnabled = false;
     let firebaseReady = Promise.resolve(false);
     let idbPromise = null;
+    let catalogMediaGeneration = 0;
+    const catalogMediaImageCache = new Map();
 
     const defaultModels = [
       { id: '1', name: 'تاقمی چێستەرفیڵدی شاهانە', cat: 'taqlm', size: '٣+٣+١+١', img: 'https://images.unsplash.com/photo-1555041469-a586c61ea9bc?auto=format&fit=crop&w=600&q=80' },
@@ -700,6 +703,163 @@
       return { images, videos };
     }
 
+    function parseFirestoreMediaReference(value) {
+      const match = /^firestore-media:([^:]+):([a-zA-Z0-9-]+):(\d+)$/.exec(value);
+      if (!match) return null;
+      return { itemId: match[1], revision: match[2], imageIndex: Number(match[3]) };
+    }
+
+    function getFirestoreMediaReference(itemId, revision, imageIndex) {
+      return `firestore-media:${encodeURIComponent(String(itemId))}:${revision}:${imageIndex}`;
+    }
+
+    async function storeInlineCatalogImages(models) {
+      const storedModels = [];
+      for (const model of models) {
+        const images = getItemMedia(model).images;
+        const cloudImages = [...images];
+        const mediaEntries = [];
+        const hasInlineImages = images.some(image => image.startsWith('data:'));
+        if (hasInlineImages &&
+            (model.id === undefined || model.id === null || String(model.id).includes('/'))) {
+          throw new Error('An item with an inline image needs a valid Firestore-compatible ID.');
+        }
+        const mediaRef = hasInlineImages
+          ? firebaseStore.doc(`catalog_media/${encodeURIComponent(String(model.id))}`)
+          : null;
+        let batch = firebaseStore.batch();
+        let batchSize = 0;
+
+        const commitBatch = async () => {
+          if (!batchSize) return;
+          await batch.commit();
+          batch = firebaseStore.batch();
+          batchSize = 0;
+        };
+
+        for (const [imageIndex, image] of images.entries()) {
+          const existingReference = parseFirestoreMediaReference(image);
+          if (existingReference) {
+            mediaEntries.push({
+              imageIndex,
+              revision: existingReference.revision,
+              chunkCount: null
+            });
+            continue;
+          }
+          if (!image.startsWith('data:')) continue;
+
+          const revision = crypto.randomUUID
+            ? crypto.randomUUID()
+            : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+          const chunkCount = Math.ceil(image.length / FIRESTORE_MEDIA_CHUNK_CHARS);
+          for (let chunkIndex = 0; chunkIndex < chunkCount; chunkIndex++) {
+            const chunk = image.slice(
+              chunkIndex * FIRESTORE_MEDIA_CHUNK_CHARS,
+              (chunkIndex + 1) * FIRESTORE_MEDIA_CHUNK_CHARS
+            );
+            batch.set(mediaRef.collection('chunks').doc(`${revision}_${imageIndex}_${chunkIndex}`), {
+              revision,
+              imageIndex,
+              chunkIndex,
+              data: chunk
+            });
+            batchSize++;
+            if (batchSize >= 16) await commitBatch();
+          }
+          cloudImages[imageIndex] = getFirestoreMediaReference(model.id, revision, imageIndex);
+          mediaEntries.push({ imageIndex, revision, chunkCount });
+        }
+        await commitBatch();
+
+        if (mediaEntries.some(entry => entry.chunkCount !== null)) {
+          const existingSnapshot = await mediaRef.get();
+          const existingImages = existingSnapshot.exists && Array.isArray(existingSnapshot.data().images)
+            ? existingSnapshot.data().images
+            : [];
+          const metadataByRevision = new Map(existingImages
+            .filter(entry => entry && Number.isInteger(entry.imageIndex) &&
+              typeof entry.revision === 'string' && Number.isInteger(entry.chunkCount))
+            .map(entry => [`${entry.imageIndex}:${entry.revision}`, entry]));
+          for (const entry of mediaEntries.filter(entry => entry.chunkCount !== null)) {
+            metadataByRevision.set(`${entry.imageIndex}:${entry.revision}`, entry);
+          }
+          await mediaRef.set({ images: [...metadataByRevision.values()] });
+        }
+
+        const next = { ...model, images: cloudImages };
+        if (typeof model.img === 'string' && model.img.startsWith('data:')) {
+          next.img = cloudImages[0] || '';
+        }
+        storedModels.push(next);
+      }
+      return storedModels;
+    }
+
+    async function loadFirestoreMediaImage(reference) {
+      const parsed = parseFirestoreMediaReference(reference);
+      if (!parsed) return reference;
+      if (catalogMediaImageCache.has(reference)) return catalogMediaImageCache.get(reference);
+
+      const loadPromise = (async () => {
+        const mediaRef = firebaseStore.doc(`catalog_media/${parsed.itemId}`);
+        const mediaSnapshot = await mediaRef.get();
+        const images = mediaSnapshot.exists && Array.isArray(mediaSnapshot.data().images)
+          ? mediaSnapshot.data().images
+          : [];
+        const metadata = images.find(image =>
+          image.imageIndex === parsed.imageIndex && image.revision === parsed.revision
+        );
+        if (!metadata || !Number.isInteger(metadata.chunkCount) || metadata.chunkCount < 1) {
+          throw new Error(`Firestore catalog image metadata is missing for ${parsed.itemId}.`);
+        }
+
+        const chunks = await Promise.all(Array.from({ length: metadata.chunkCount }, (_, chunkIndex) =>
+          mediaRef.collection('chunks').doc(`${parsed.revision}_${parsed.imageIndex}_${chunkIndex}`).get()
+        ));
+        const dataUrl = chunks.map((snapshot, chunkIndex) => {
+          const chunk = snapshot.exists ? snapshot.data() : null;
+          if (!chunk || chunk.revision !== parsed.revision || chunk.imageIndex !== parsed.imageIndex ||
+              chunk.chunkIndex !== chunkIndex || typeof chunk.data !== 'string') {
+            throw new Error(`Firestore catalog image chunk ${chunkIndex} is missing for ${parsed.itemId}.`);
+          }
+          return chunk.data;
+        }).join('');
+        if (!dataUrl.startsWith('data:image/')) {
+          throw new Error(`Firestore catalog image data is invalid for ${parsed.itemId}.`);
+        }
+        return dataUrl;
+      })();
+      catalogMediaImageCache.set(reference, loadPromise);
+      try {
+        return await loadPromise;
+      } catch (error) {
+        catalogMediaImageCache.delete(reference);
+        throw error;
+      }
+    }
+
+    async function hydrateCatalogImages(models) {
+      return Promise.all(models.map(async model => {
+        const media = getItemMedia(model);
+        const images = await Promise.all(media.images.map(async image => {
+          try {
+            return await loadFirestoreMediaImage(image);
+          } catch (error) {
+            console.error(`Unable to load a catalog image for item ${model.id}.`, error);
+            return './beds-fallback.svg';
+          }
+        }));
+        return {
+          ...model,
+          images,
+          img: typeof model.img === 'string' && parseFirestoreMediaReference(model.img)
+            ? images[0] || './beds-fallback.svg'
+            : model.img
+        };
+      }));
+    }
+
     function mergeExistingCatalogImages(models, existingItems, includeExisting = false) {
       const existingById = new Map(
         existingItems
@@ -757,7 +917,7 @@
       const imageCount = omitted.images.length;
       const videoCount = omitted.videos.length;
       if (!imageCount && !videoCount) return;
-      const message = `Firestore size limit skipped ${imageCount} item image(s) and ${videoCount} video(s). They remain only on this device; customers cannot see skipped images. Enable Firebase Storage and publish again.`;
+      const message = `Firestore size limit skipped ${imageCount} item image(s) and ${videoCount} video(s).`;
       console.warn(message, {
         images: omitted.images.map(({ id, name }) => ({ id, name })),
         videos: omitted.videos.map(({ id, name }) => ({ id, name }))
@@ -1049,9 +1209,12 @@
         const existingItems = catalogSnapshot.exists && Array.isArray(catalogSnapshot.data().items)
           ? catalogSnapshot.data().items
           : [];
+        let existingItemsWithMedia = existingItems;
         if (preserveSyncedImages) {
-          cloudList = mergeExistingCatalogImages(cloudList, existingItems, true);
+          existingItemsWithMedia = await hydrateCatalogImages(existingItems);
+          cloudList = mergeExistingCatalogImages(cloudList, existingItemsWithMedia, true);
         }
+        cloudList = await storeInlineCatalogImages(cloudList);
         const existingImagesById = new Map(
           existingItems
             .filter(item => item && item.id !== undefined && item.id !== null)
@@ -1063,7 +1226,7 @@
           cloudList = trimmed.cloudModels;
           omitted = trimmed.omitted;
           if (new Blob([JSON.stringify({ items: cloudList })]).size > FIRESTORE_SAFE_DOCUMENT_BYTES) {
-            throw new Error('The catalog still exceeds Firestore’s safe document size after removing new inline media. Existing synced images were kept; the catalog was not published.');
+            throw new Error('The catalog still exceeds Firestore’s safe document size after moving inline images to catalog_media and removing new inline video data. The catalog was not published.');
           }
         }
         await catalogRef.set(sanitizeFirestorePayload({
@@ -1071,12 +1234,9 @@
           mediaOmitted: omitted.images.length > 0 || omitted.videos.length > 0,
           updatedAt: firebase.firestore.FieldValue.serverTimestamp()
         }));
-        const inlineMediaOmitted = omitted.images.length > 0 || omitted.videos.length > 0;
-        const locallySavedList = inlineMediaOmitted
-          ? preserveSyncedImages
-            ? mergeExistingCatalogImages(list, existingItems, true)
-            : list
-          : cloudList;
+        const locallySavedList = preserveSyncedImages
+          ? mergeExistingCatalogImages(list, existingItemsWithMedia, true)
+          : list;
         cachedModels = locallySavedList;
         if (isAdmin) localModelsForFirebasePublish = locallySavedList;
         try {
@@ -1208,10 +1368,8 @@
         firebaseConfig?.apiKey,
         firebaseConfig?.authDomain,
         firebaseConfig?.projectId,
-        firebaseConfig?.storageBucket,
         firebaseConfig?.messagingSenderId,
         firebaseConfig?.appId,
-        firebaseConfig?.measurementId,
         config?.ownerEmail
       ];
       return values.every(value =>
@@ -1245,22 +1403,30 @@
           updateAdminUI();
         });
         firebaseStore.doc('catalog/public').onSnapshot(snapshot => {
+          const generation = ++catalogMediaGeneration;
           const data = snapshot.exists ? snapshot.data() : null;
           const items = data && data.items;
           firebaseCatalogLoaded = true;
           firebaseCatalogHasData = Array.isArray(items);
           if (firebaseCatalogHasData) {
-            const snapshotModels = data.mediaOmitted && isAdmin && localModelsForFirebasePublish
-              ? localModelsForFirebasePublish
-              : items;
-            cachedModels = isAdmin && localModelsForFirebasePublish
-              ? mergeExistingCatalogImages(snapshotModels, localModelsForFirebasePublish, true)
-              : snapshotModels;
-            void saveModels(cachedModels, false).catch(error => console.error('Unable to cache the cloud catalog.', error));
+            let snapshotModels = items;
+            if (data.mediaOmitted && isAdmin && localModelsForFirebasePublish) {
+              const localById = new Map(localModelsForFirebasePublish.map(item => [String(item.id), item]));
+              snapshotModels = items.map(item => {
+                const local = localById.get(String(item.id));
+                return local ? { ...local, ...item, videos: local.videos || item.videos } : item;
+              });
+            }
+            void hydrateCatalogImages(snapshotModels).then(hydratedModels => {
+              if (generation !== catalogMediaGeneration) return;
+              cachedModels = hydratedModels;
+              void saveModels(cachedModels, false).catch(error => console.error('Unable to cache the cloud catalog.', error));
+              renderModels();
+            }).catch(error => console.error('Unable to hydrate the cloud catalog images.', error));
           } else {
             applyFirebaseFallbacks();
+            renderModels();
           }
-          renderModels();
         }, error => console.error('Unable to sync the cloud catalog.', error));
         firebaseStore.doc('site/profile').onSnapshot(snapshot => {
           firebaseProfileLoaded = true;
@@ -1868,10 +2034,10 @@
         renderAdminProfilePreview(avatar);
         const warnings = [];
         if (catalogMediaOmitted.images.length) {
-          warnings.push(`${catalogMediaOmitted.images.length} item image(s) were skipped because the Firestore size limit was reached. Customers will not see those images; they remain on this device only. Enable Firebase Storage and publish again.`);
+          warnings.push(`${catalogMediaOmitted.images.length} item image(s) could not be saved to Firestore.`);
         }
         if (catalogMediaOmitted.videos.length || profileMediaOmitted) {
-          warnings.push('Some media could not be synced because Firebase Storage is unavailable or the Firestore size limit was reached; it remains on this device only.');
+          warnings.push('Some videos or profile media could not be synced; they remain on this device only.');
         }
         msg.className = warnings.length ? 'msg notice' : 'msg ok';
         msg.textContent = warnings.length

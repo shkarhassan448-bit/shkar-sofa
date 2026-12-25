@@ -4,9 +4,10 @@
 
 The catalog and owner profile are cached in IndexedDB (with localStorage as a
 secondary fallback). To share changes between visitors, create a Firebase
-project and enable **Authentication (Email/Password)**, **Cloud Firestore**,
-and **Cloud Storage**. Firebase configuration is public client configuration,
-not a place for service-account keys.
+project and enable **Authentication (Email/Password)** and **Cloud Firestore**.
+Cloud Storage is optional: inline item images are split across Firestore
+`catalog_media` documents when Storage is unavailable. Firebase configuration
+is public client configuration, not a place for service-account keys.
 
 Replace the `null` in `firebase-config.js` with your Firebase web app settings
 and the email used by the owner account:
@@ -18,7 +19,7 @@ window.SH_KAR_SOFA_FIREBASE_CONFIG = {
     apiKey: 'YOUR_API_KEY',
     authDomain: 'YOUR_PROJECT.firebaseapp.com',
     projectId: 'YOUR_PROJECT_ID',
-    storageBucket: 'YOUR_PROJECT.appspot.com',
+    storageBucket: 'YOUR_PROJECT.appspot.com', // optional; only used for Cloud Storage uploads
     messagingSenderId: 'YOUR_SENDER_ID',
     appId: 'YOUR_APP_ID'
   }
@@ -39,7 +40,8 @@ catalog and owner profile to Firestore after making local edits.
 Apply rules like these in the Firebase consoles, replacing `OWNER_UID` with
 the owner's Firebase Authentication UID. Public read access is needed for all
 visitors to see the catalog, profile, and uploaded media; writes are restricted
-to the owner account.
+to the owner account. Firestore media chunks must also be readable by visitors
+and writable by the owner.
 
 Firestore rules:
 
@@ -55,6 +57,14 @@ service cloud.firestore {
       allow write: if isOwner();
     }
     match /site/profile {
+      allow read: if true;
+      allow write: if isOwner();
+    }
+    match /catalog_media/{itemId} {
+      allow read: if true;
+      allow write: if isOwner();
+    }
+    match /catalog_media/{itemId}/{subcollection}/{chunkId} {
       allow read: if true;
       allow write: if isOwner();
     }
@@ -88,5 +98,8 @@ service firebase.storage {
 }
 ```
 
-The media editor uploads selected photos and MP4 files directly to Storage and
-shows transfer progress. Firestore stores the resulting download URLs.
+When Cloud Storage is configured, the media editor uploads selected photos and
+MP4 files there and Firestore stores the resulting download URLs. Without
+Storage, item images are split into Firestore chunks and restored by visitors;
+video and profile media still require Storage when they exceed Firestore's
+document-size limit.
