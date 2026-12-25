@@ -85,23 +85,27 @@
       background: linear-gradient(145deg, #1d1d20, #141416);
       box-shadow: inset 0 1px 3px rgba(0,0,0,0.42), 0 5px 16px rgba(0,0,0,0.2);
     }
-    .catalog-tools {
-      display: grid; grid-template-columns: minmax(0, 1fr) minmax(125px, 0.72fr);
-      gap: 9px; margin: 0 0 14px; padding: 10px;
-      border: 1px solid rgba(255,255,255,0.08); border-radius: 15px;
-      background: linear-gradient(145deg, #1b1b1e, #151517);
-    }
-    .catalog-search, .catalog-fabric {
-      min-width: 0; min-height: 44px; padding: 10px 12px;
-      border: 1px solid rgba(255,255,255,0.12); border-radius: 11px;
+    .catalog-tools { display: grid; gap: 7px; margin: 0 0 12px; }
+    .catalog-search {
+      width: 100%; min-width: 0; min-height: 40px; padding: 8px 12px;
+      border: 1px solid rgba(255,255,255,0.12); border-radius: 999px;
       background: var(--surface-2); color: var(--text); font-size: 13px;
     }
-    .catalog-search { width: 100%; }
-    .catalog-search:focus, .catalog-fabric:focus { border-color: var(--gold); outline: none; }
+    .catalog-search:focus { border-color: var(--gold); outline: none; }
     .catalog-search::placeholder { color: #a1a1aa; }
-    .catalog-fabric-wrap { display: grid; gap: 3px; min-width: 0; }
-    .catalog-fabric-wrap label { color: var(--muted); font-size: 10px; font-weight: 700; }
-    .catalog-fabric { width: 100%; padding: 8px; font-size: 12px; }
+    .catalog-fabric { display: none; }
+    .fabric-chips { display: flex; align-items: center; gap: 6px; overflow-x: auto; scrollbar-width: none; }
+    .fabric-chips::-webkit-scrollbar { display: none; }
+    .fabric-chip {
+      flex: 0 0 auto; min-height: 30px; padding: 5px 11px;
+      border: 1px solid rgba(255,255,255,0.13); border-radius: 999px;
+      background: rgba(255,255,255,0.045); color: #d0cbbb;
+      font-size: 11px; font-weight: 700; cursor: pointer;
+    }
+    .fabric-chip.active {
+      border-color: rgba(212,175,55,0.7); background: rgba(212,175,55,0.16);
+      color: var(--gold-light);
+    }
     .tab-btn {
       min-width: 0; min-height: 88px; padding: 10px 5px;
       border: 1px solid rgba(222, 195, 125, 0.25);
@@ -181,10 +185,11 @@
       outline: 2px solid var(--gold-light); outline-offset: -3px;
     }
     .media-count-badge {
-      position: absolute; right: 8px; bottom: 8px; display: inline-flex;
+      position: absolute; right: 8px; top: 8px; display: inline-flex;
       align-items: center; gap: 6px; padding: 5px 8px; border-radius: 999px;
-      background: rgba(15,15,16,0.82); color: #fff; font-size: 11px;
-      font-weight: 700; direction: rtl; backdrop-filter: blur(4px);
+      border: 1px solid rgba(255,255,255,0.24); background: rgba(15,15,16,0.42);
+      color: #fff; font-size: 11px; font-weight: 700; direction: rtl;
+      backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
     }
     .media-count-badge .video-present { color: var(--gold-light); }
     .media-gallery { display: grid; gap: 8px; padding: 8px 8px 0; }
@@ -197,11 +202,15 @@
     .upload-progress { width: 100%; height: 8px; accent-color: var(--gold); }
     .upload-status { color: var(--muted); font-size: 12px; }
     .card-body { padding: 10px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
-    .card-title { font-size: 14px; font-weight: 700; color: var(--text); }
-    .card-meta { font-size: 11px; color: var(--muted); }
+    .card-title { font-size: 15px; font-weight: 800; color: var(--gold-light); }
+    .card-meta { overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
     .card-actions { margin-top: auto; display: flex; flex-direction: column; gap: 6px; padding-top: 4px; }
     .card-actions .btn { width: 100%; padding: 8px 6px; font-size: 12px; }
-    .gallery-trigger { background: var(--surface-2); color: var(--gold-light); border: 1px solid var(--border); }
+    .gallery-trigger {
+      background: rgba(255,255,255,0.06); color: var(--gold-light);
+      border: 1px solid rgba(255,255,255,0.18);
+      backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    }
     .del-btn {
       width: 30px; height: 30px; border-radius: 50%;
       border: none; background: rgba(239,68,68,0.92); color: #fff;
@@ -332,22 +341,30 @@
       cursor: pointer;
     }
     .sticky-nav i { font-size: 15px; }
-    .sticky-nav button.active, .sticky-nav a { color: var(--gold-light); }
+    .sticky-nav a.active { color: var(--gold-light); }
     .sticky-nav button:focus-visible, .sticky-nav a:focus-visible {
       outline: 2px solid var(--gold-light); outline-offset: 1px;
     }
     @media (min-width: 600px) {
       .sticky-nav { max-width: 560px; left: 50%; right: auto; transform: translateX(-50%); border: 1px solid rgba(212,175,55,0.3); border-bottom: 0; border-radius: 16px 16px 0 0; }
     }
-    @media (max-width: 380px) {
-      .catalog-tools { grid-template-columns: 1fr; }
+    @media (max-width: 599px) {
+      .container { padding: 8px 12px 18px; }
+      header { padding: 9px 12px; margin-bottom: 9px; border-radius: 16px; }
+      .brand { gap: 9px; }
+      .logo-box { width: 42px; height: 42px; font-size: 20px; }
+      .tabs { gap: 5px; padding: 4px; margin-bottom: 9px; border-radius: 14px; }
+      .tab-btn { min-height: 62px; padding: 6px 3px; gap: 3px; font-size: 11px; }
+      .tab-btn svg { width: 19px; height: 19px; }
+      .catalog-tools { margin-bottom: 10px; }
+      .grid { grid-template-columns: minmax(0, 1fr); gap: 10px; }
     }
   </style>
 </head>
 <body>
   <script src="./firebase-config.js" onerror="console.info('Firebase config not found; using offline storage.')"></script>
   <div class="container">
-    <header>
+    <header id="home">
       <div class="brand">
         <div class="logo-box"><i class="fa-solid fa-couch"></i></div>
         <div>
@@ -360,7 +377,7 @@
       </button>
     </header>
 
-    <div class="tabs">
+    <div class="tabs" id="categories">
       <button class="tab-btn active" data-cat="taqlm">
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M7 11V6.5A2.5 2.5 0 0 1 9.5 4h5A2.5 2.5 0 0 1 17 6.5V11" />
@@ -388,16 +405,19 @@
 
     <section class="catalog-tools" aria-label="گەڕان و قوماشی داواکاری">
       <input id="catalogSearch" class="catalog-search" type="search" placeholder="گەڕان بە ناوی مۆدێل یان قیاس..." aria-label="گەڕان بە ناوی مۆدێل یان قیاس" />
-      <div class="catalog-fabric-wrap">
-        <label for="catalogFabric">قوماشی داواکاری</label>
-        <select id="catalogFabric" class="catalog-fabric">
+      <div class="fabric-chips" role="group" aria-label="قوماشی داواکاری">
+        <button type="button" class="fabric-chip active" data-fabric-value="قوماشی کەتان" aria-pressed="true">کەتان</button>
+        <button type="button" class="fabric-chip" data-fabric-value="قوماشی قەیفە" aria-pressed="false">قەیفە</button>
+        <button type="button" class="fabric-chip" data-fabric-value="قوماشی شاموا" aria-pressed="false">شاموا</button>
+        <button type="button" class="fabric-chip" data-fabric-value="جڵدی نەرم" aria-pressed="false">جڵد</button>
+      </div>
+      <select id="catalogFabric" class="catalog-fabric" tabindex="-1" aria-hidden="true">
           <option value="قوماشی کەتان">قوماشی کەتان</option>
           <option value="قوماشی قەیفە">قوماشی قەیفە</option>
           <option value="قوماشی شاموا">قوماشی شاموا</option>
           <option value="جڵدی نەرم">جڵدی نەرم</option>
           <option value="جڵدی ڕەق">جڵدی ڕەق</option>
-        </select>
-      </div>
+      </select>
     </section>
 
     <div id="adminBar" class="admin-bar">
@@ -457,10 +477,10 @@
   </div>
 
   <nav class="sticky-nav" aria-label="گەڕانی خێرا">
-    <button type="button" class="active" data-nav-cat="taqlm" aria-label="بەشی تاقم"><i class="fa-solid fa-couch"></i><span>تاقم</span></button>
-    <button type="button" data-nav-cat="lshape" aria-label="بەشی ئێڵ"><i class="fa-solid fa-chair"></i><span>ئێڵ</span></button>
-    <button type="button" data-nav-cat="beds" aria-label="بەشی جێگە"><i class="fa-solid fa-bed"></i><span>جێگە</span></button>
-    <a href="#factoryLocation" aria-label="شوێنی کارگە"><i class="fa-solid fa-map-location-dot"></i><span>شوێن</span></a>
+    <a class="active" href="#home" aria-label="سەرەکی"><i class="fa-solid fa-house"></i><span>سەرەکی</span></a>
+    <a href="#categories" aria-label="بەشەکان"><i class="fa-solid fa-layer-group"></i><span>بەشەکان</span></a>
+    <a href="#modelsGrid" aria-label="داواکراوەکان"><i class="fa-solid fa-clipboard-list"></i><span>داواکراوەکان</span></a>
+    <a href="#factoryLocation" aria-label="پەیوەندی"><i class="fa-solid fa-phone"></i><span>پەیوەندی</span></a>
   </nav>
 
   <!-- Owner Profile Modal -->
@@ -1711,11 +1731,11 @@
                 <div class="card-title">${escapeHtml(item.title)}</div>
                 <div class="card-meta">${escapeHtml(item.priceNote)}</div>
                 <div class="card-actions">
+                  <button class="btn btn-gold" data-order-name="${escapeHtml(item.title)}" data-order-size="" data-order-category="beds">
+                    <i class="fa-brands fa-whatsapp"></i> داواکردن
+                  </button>
                   <button class="btn gallery-trigger" type="button" data-open-gallery="${index}">
                     <i class="fa-solid fa-images"></i> بینینی وێنە و ڤیدیۆ
-                  </button>
-                  <button class="btn btn-gold" data-order-name="${escapeHtml(item.title)}" data-order-size="" data-order-category="beds">
-                    <i class="fa-brands fa-whatsapp"></i> داواکردن / نرخ
                   </button>
                 </div>
               </div>
@@ -1747,11 +1767,11 @@
             <div class="card-title">${escapeHtml(m.name)}</div>
             <div class="card-meta">${escapeHtml(m.size || 'قیاسی تایبەت')}</div>
             <div class="card-actions">
-              <button class="btn gallery-trigger" type="button" data-open-gallery="${index}">
-                <i class="fa-solid fa-images"></i> بینینی وێنە و ڤیدیۆ
-              </button>
               <button class="btn btn-gold" data-order-name="${escapeHtml(m.name)}" data-order-size="${escapeHtml(m.size || '')}">
                 <i class="fa-brands fa-whatsapp"></i> داواکردن
+              </button>
+              <button class="btn gallery-trigger" type="button" data-open-gallery="${index}">
+                <i class="fa-solid fa-images"></i> بینینی وێنە و ڤیدیۆ
               </button>
             </div>
           </div>
@@ -1844,17 +1864,24 @@
         document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
         btn.classList.add('active');
         currentCat = btn.dataset.cat;
-        document.querySelectorAll('[data-nav-cat]').forEach(navButton =>
-          navButton.classList.toggle('active', navButton.dataset.navCat === currentCat)
-        );
         updateAdminUI();
       });
     });
-    document.querySelectorAll('[data-nav-cat]').forEach(button => {
-      button.addEventListener('click', () => {
-        const categoryButton = document.querySelector(`.tab-btn[data-cat="${button.dataset.navCat}"]`);
-        if (categoryButton) categoryButton.click();
-        document.getElementById('modelsGrid').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    document.querySelectorAll('.sticky-nav a').forEach(link => {
+      link.addEventListener('click', () => {
+        document.querySelectorAll('.sticky-nav a').forEach(navLink =>
+          navLink.classList.toggle('active', navLink === link)
+        );
+      });
+    });
+    document.querySelectorAll('.fabric-chip').forEach(chip => {
+      chip.addEventListener('click', () => {
+        document.getElementById('catalogFabric').value = chip.dataset.fabricValue;
+        document.querySelectorAll('.fabric-chip').forEach(fabricChip => {
+          const selected = fabricChip === chip;
+          fabricChip.classList.toggle('active', selected);
+          fabricChip.setAttribute('aria-pressed', String(selected));
+        });
       });
     });
     document.getElementById('catalogSearch').addEventListener('input', event => {
