@@ -700,7 +700,7 @@
       return { images, videos };
     }
 
-    function preserveExistingCatalogImages(models, existingItems) {
+    function mergeExistingCatalogImages(models, existingItems, includeExisting = false) {
       const existingById = new Map(
         existingItems
           .filter(item => item && item.id !== undefined && item.id !== null)
@@ -710,10 +710,15 @@
         const existing = model.id === undefined || model.id === null
           ? null
           : existingById.get(String(model.id));
-        if (!existing || getItemMedia(model).images.length) return model;
+        if (!existing) return model;
+        const modelImages = getItemMedia(model).images;
+        const existingImages = getItemMedia(existing).images;
+        const images = includeExisting
+          ? [...new Set([...modelImages, ...existingImages])]
+          : modelImages.length ? modelImages : existingImages;
+        if (!images.length || images.length === modelImages.length &&
+            images.every((image, index) => image === modelImages[index])) return model;
 
-        const images = getItemMedia(existing).images;
-        if (!images.length) return model;
         const preserved = { ...model, images };
         if (!(typeof model.img === 'string' && model.img.trim()) &&
             typeof existing.img === 'string' && existing.img.trim()) {
@@ -721,6 +726,45 @@
         }
         return preserved;
       });
+    }
+
+    function getOmittedInlineMedia(models, existingImagesById) {
+      const omitted = { images: [], videos: [] };
+      const cloudModels = models.map(model => {
+        const existingImages = existingImagesById.get(String(model.id)) || [];
+        const images = getItemMedia(model).images.filter(image => {
+          const keep = !image.startsWith('data:') || existingImages.includes(image);
+          if (!keep) omitted.images.push({ id: model.id, name: model.name || model.title || '', url: image });
+          return keep;
+        });
+        const videos = getItemMedia(model).videos.filter(video => {
+          const keep = !video.url.startsWith('data:');
+          if (!keep) omitted.videos.push({ id: model.id, name: model.name || model.title || '', url: video.url });
+          return keep;
+        });
+        return {
+          ...model,
+          img: typeof model.img === 'string' && model.img.startsWith('data:') &&
+            !existingImages.includes(model.img) ? '' : model.img,
+          images,
+          videos
+        };
+      });
+      return { cloudModels, omitted };
+    }
+
+    function showCatalogMediaWarning(omitted) {
+      const imageCount = omitted.images.length;
+      const videoCount = omitted.videos.length;
+      if (!imageCount && !videoCount) return;
+      const message = `Firestore size limit skipped ${imageCount} item image(s) and ${videoCount} video(s). They remain only on this device; customers cannot see skipped images. Enable Firebase Storage and publish again.`;
+      console.warn(message, {
+        images: omitted.images.map(({ id, name }) => ({ id, name })),
+        videos: omitted.videos.map(({ id, name }) => ({ id, name }))
+      });
+      const syncMsg = document.getElementById('firebaseSyncMsg');
+      syncMsg.className = 'msg notice';
+      syncMsg.textContent = message;
     }
 
     function renderCardCover(item, index) {
@@ -981,8 +1025,9 @@
       return (cachedModels = defaultModels);
     }
 
-    async function saveModels(list, syncCloud = true) {
+    async function saveModels(list, syncCloud = true, preserveSyncedImages = false) {
       cachedModels = list;
+      if (isAdmin) localModelsForFirebasePublish = list;
       let savedLocally = false;
       try {
         localStorage.setItem(STORAGE_MODELS, JSON.stringify(list));
@@ -1004,44 +1049,46 @@
         const existingItems = catalogSnapshot.exists && Array.isArray(catalogSnapshot.data().items)
           ? catalogSnapshot.data().items
           : [];
-        cloudList = preserveExistingCatalogImages(cloudList, existingItems);
+        if (preserveSyncedImages) {
+          cloudList = mergeExistingCatalogImages(cloudList, existingItems, true);
+        }
         const existingImagesById = new Map(
           existingItems
             .filter(item => item && item.id !== undefined && item.id !== null)
             .map(item => [String(item.id), getItemMedia(item).images])
         );
-        let inlineMediaOmitted = false;
+        let omitted = { images: [], videos: [] };
         if (new Blob([JSON.stringify({ items: cloudList })]).size > FIRESTORE_SAFE_DOCUMENT_BYTES) {
-          cloudList = cloudList.map(model => ({
-            ...model,
-            img: typeof model.img === 'string' && model.img.startsWith('data:') &&
-              !existingImagesById.get(String(model.id))?.includes(model.img) ? '' : model.img,
-            images: model.images.filter(url =>
-              !url.startsWith('data:') || existingImagesById.get(String(model.id))?.includes(url)
-            ),
-            videos: model.videos.filter(video => !video.url.startsWith('data:'))
-          }));
-          inlineMediaOmitted = true;
+          const trimmed = getOmittedInlineMedia(cloudList, existingImagesById);
+          cloudList = trimmed.cloudModels;
+          omitted = trimmed.omitted;
+          if (new Blob([JSON.stringify({ items: cloudList })]).size > FIRESTORE_SAFE_DOCUMENT_BYTES) {
+            throw new Error('The catalog still exceeds Firestore’s safe document size after removing new inline media. Existing synced images were kept; the catalog was not published.');
+          }
         }
         await catalogRef.set(sanitizeFirestorePayload({
           items: cloudList,
-          mediaOmitted: inlineMediaOmitted,
+          mediaOmitted: omitted.images.length > 0 || omitted.videos.length > 0,
           updatedAt: firebase.firestore.FieldValue.serverTimestamp()
         }));
+        const inlineMediaOmitted = omitted.images.length > 0 || omitted.videos.length > 0;
         const locallySavedList = inlineMediaOmitted
-          ? preserveExistingCatalogImages(list, existingItems)
+          ? preserveSyncedImages
+            ? mergeExistingCatalogImages(list, existingItems, true)
+            : list
           : cloudList;
         cachedModels = locallySavedList;
-        if (inlineMediaOmitted) localModelsForFirebasePublish = locallySavedList;
+        if (isAdmin) localModelsForFirebasePublish = locallySavedList;
         try {
           localStorage.setItem(STORAGE_MODELS, JSON.stringify(locallySavedList));
         } catch (error) {
           console.warn('The synchronized catalog could not fit in localStorage.', error);
         }
         await offlinePut('models', locallySavedList);
-        return inlineMediaOmitted;
+        showCatalogMediaWarning(omitted);
+        return omitted;
       }
-      return false;
+      return { images: [], videos: [] };
     }
 
     function getAdminProfile() {
@@ -1203,9 +1250,12 @@
           firebaseCatalogLoaded = true;
           firebaseCatalogHasData = Array.isArray(items);
           if (firebaseCatalogHasData) {
-            cachedModels = data.mediaOmitted && isAdmin && localModelsForFirebasePublish
+            const snapshotModels = data.mediaOmitted && isAdmin && localModelsForFirebasePublish
               ? localModelsForFirebasePublish
               : items;
+            cachedModels = isAdmin && localModelsForFirebasePublish
+              ? mergeExistingCatalogImages(snapshotModels, localModelsForFirebasePublish, true)
+              : snapshotModels;
             void saveModels(cachedModels, false).catch(error => console.error('Unable to cache the cloud catalog.', error));
           } else {
             applyFirebaseFallbacks();
@@ -1807,7 +1857,7 @@
         if (avatar instanceof File) {
           avatar = await uploadMediaFile(avatar, makeStoragePath('profile', avatar));
         }
-        const catalogMediaOmitted = await saveModels(getModels());
+        const catalogMediaOmitted = await saveModels(getModels(), true, true);
         const profileMediaOmitted = await saveAdminProfile({
           name: document.getElementById('adminProfileName').value.trim(),
           title: document.getElementById('adminProfileTitle').value.trim(),
@@ -1816,9 +1866,16 @@
         pendingAdminAvatar = undefined;
         document.getElementById('adminProfileAvatar').value = '';
         renderAdminProfilePreview(avatar);
-        msg.className = 'msg ok';
-        msg.textContent = catalogMediaOmitted || profileMediaOmitted
-          ? 'Catalog and owner profile published; media too large for Firestore remains available on this device only.'
+        const warnings = [];
+        if (catalogMediaOmitted.images.length) {
+          warnings.push(`${catalogMediaOmitted.images.length} item image(s) were skipped because the Firestore size limit was reached. Customers will not see those images; they remain on this device only. Enable Firebase Storage and publish again.`);
+        }
+        if (catalogMediaOmitted.videos.length || profileMediaOmitted) {
+          warnings.push('Some media could not be synced because Firebase Storage is unavailable or the Firestore size limit was reached; it remains on this device only.');
+        }
+        msg.className = warnings.length ? 'msg notice' : 'msg ok';
+        msg.textContent = warnings.length
+          ? `Catalog and owner profile published. WARNING: ${warnings.join(' ')}`
           : 'Catalog and owner profile published to Firebase.';
       } catch (error) {
         msg.className = 'msg err';
